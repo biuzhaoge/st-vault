@@ -2,7 +2,8 @@ import { mkdtemp, rm, readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { AccountSubjects } from './account-subjects.js';
 import { openArchive } from './index.js';
 import { SqlDatabase } from '../database/sql.js';
 import { libraryIndexPath } from '../library/paths.js';
@@ -512,6 +513,31 @@ it('activates and refreshes avatar sources through the real metadata worker', as
     archive = await openArchive({ root });
     expect(await archive.getSetting(key)).toBe('https://images.invalid/avatar-v2.jpg');
   } finally {
+    await archive.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('skips unchanged profile writers while processing changed members of the same roster', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-profile-diff-'));
+  const archive = await openArchive({ root });
+  const db = await SqlDatabase.open(libraryIndexPath(root));
+  const rows = [1, 2].map((n) => ({
+    id: 'stripchat:' + n,
+    providerId: n,
+    handle: 'model' + n,
+    previewSourceUrl: 'https://example.org/preview/' + n,
+    avatarSourceUrl: 'https://example.org/avatar/' + n,
+  }));
+  try {
+    await archive.upsertSubjects(rows, { syncAccount: true });
+    const writer = vi.fn(() => Promise.resolve());
+    const profiles = new AccountSubjects(db, writer, () => Promise.resolve());
+    const changed = { ...rows[1], avatarSourceUrl: 'https://example.org/new' };
+    await db.transaction(() => profiles.upsert([rows[0], changed], true));
+    expect(writer.mock.calls).toEqual([[changed, true]]);
+  } finally {
+    await db.close();
     await archive.close();
     await rm(root, { recursive: true, force: true });
   }

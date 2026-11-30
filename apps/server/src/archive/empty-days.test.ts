@@ -1,7 +1,12 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { initializeBaseSchema } from '../database/catalog-schema.js';
 import { startTestPostgres, type TestPostgresServer } from '../database/postgres.test-support.js';
-import { openTestDatabase } from './postgres.test-support.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { openArchive } from './index.js';
+import { libraryIndexPath } from '../library/paths.js';
+import { openTestDatabase, planNodes } from './postgres.test-support.js';
 import { EventStore } from './events-store.js';
 import { pruneEmptyHistory, readEmptyDays } from './empty-days.js';
 
@@ -154,5 +159,35 @@ it('rechecks for footage and removes only history inside the empty range', async
     expect(await clean()).toBe(false);
   } finally {
     await db.close();
+  }
+});
+
+it('seeks visible footage by date in a sparse library', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-calendar-plan-'));
+  const archive = await openArchive({ root });
+  const db = await openTestDatabase(libraryIndexPath(root));
+  const day = 86400000;
+  try {
+    await db.exec("INSERT INTO subjects(id,provider_id,handle) VALUES('s',1,'s')");
+    await db.exec(`INSERT INTO segments(id,subject,epoch,sequence,media,start,"end",deleted,json)
+      SELECT i::text,'s','e',i::text,i::text,86400000::bigint*90+i*1000,
+        86400000::bigint*90+i*1000+1000,0,'{}' FROM generate_series(1,50000) i`);
+    await db.exec('ANALYZE segments');
+    const spy = vi.spyOn(db, 'prepare');
+    expect(await readEmptyDays(db, 'UTC', 0, 91 * day, 'visible_segments')).toEqual([
+      { fromMs: 0, toMs: 90 * day },
+    ]);
+    const [[sql]] = spy.mock.calls as [[string]];
+    spy.mockRestore();
+    const nodes = planNodes(
+      await db.prepare('EXPLAIN (FORMAT JSON) ' + sql).all('UTC', 0, 91 * day),
+    );
+    expect(
+      nodes.filter((n) => n['Relation Name'] === 'segments').map((n) => n['Node Type']),
+    ).not.toContain('Seq Scan');
+  } finally {
+    await db.close();
+    await archive.close();
+    await rm(root, { recursive: true, force: true });
   }
 });

@@ -4,13 +4,17 @@ import type { EventStore } from './events-store.js';
 
 type SegmentSource = 'segments' | 'visible_segments';
 
-const noFootage = (source: SegmentSource): string => `NOT EXISTS (
+// Keep visibility probes inside a bounded index lookup for each civil day.
+// An anti-join may instead materialize visibility across the entire library.
+const noFootage = (source: SegmentSource): string => `(
     SELECT 1 FROM ${source} s WHERE s.deleted=0
     AND s.start>=r.lo-60000 AND s.start<r.hi AND s."end">r.lo AND s."end">s.start
-  ) AND NOT EXISTS (
+    ORDER BY s.start LIMIT 1
+  ) IS NULL AND (
     SELECT 1 FROM ${source} s WHERE s.deleted=0
     AND s.start<r.lo-60000 AND s."end">r.lo AND s."end"-s.start>60000
-  )`;
+    ORDER BY s."end" LIMIT 1
+  ) IS NULL`;
 
 /** Resolve the first real instant of each civil date, including midnight transitions. */
 export async function readEmptyDays(

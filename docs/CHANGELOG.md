@@ -1,5 +1,17 @@
 # 更新日志 · Changelog
 
+## 0.3.1
+
+### 中文
+
+- 优化历史空白日期查询。稀疏录像库按日期索引查找首个可见分片，降低时间线查询开销。
+- 优化关注清单同步。批量比对已有资料，只对新增或变更的主播资料调用写入流程，保留关注关系、归档和录制策略的完整核对。
+
+### English
+
+- Reduced the cost of finding empty recording dates in sparse libraries by using indexed lookups for the first visible fragment.
+- Batched profile comparisons during follow synchronization. Only new or changed profiles enter the writer, while membership, archive evidence and recording policy are still reconciled for the full roster.
+
 ## 0.3.0
 
 ### 中文

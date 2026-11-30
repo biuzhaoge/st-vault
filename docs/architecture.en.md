@@ -186,3 +186,7 @@ Media is written temporarily, fsynced and atomically published. Actual database 
 Screenshots are recoverable background work. The background worker reuses valid JPEGs after checking both the image and its source. Deletion works in bounded batches, ordered within each broadcaster. If a deletion batch encounters a busy read while preparing its journal entry, the same job retries and the archive stays available. An uncertain journal write enters archive recovery. File reclamation can retry independently after a committed tombstone.
 
 The current library manifest format is 2 and PostgreSQL catalog schema is 1. The retained format-5, dual-directory SQLite importer is a one-time upgrade path, not normal storage. Backup, movement and rollback constraints are in the [user guide](../README.en.md#backups-recovery-and-updates) and [maintenance guide](CONTRIBUTING.en.md#legacy-upgrades).
+
+### Follow synchronization and empty recording dates
+
+Roster activation compares names and image sources in one transaction-wide read. New and changed profiles use the existing writer. Membership, recording policy and archive evidence still use the complete roster. Calendar queries probe the timestamp indexes separately for ordinary and long overlapping fragments in each deployment-local day. Each probe stops at the first fragment visible under the applicable deletion rules.

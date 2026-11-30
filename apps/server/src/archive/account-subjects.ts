@@ -85,8 +85,36 @@ export class AccountSubjects {
       await this.db.exec(
         'UPDATE subjects SET auto_record=0 WHERE auto_record=1 AND id IN(SELECT subject FROM account_subjects WHERE following=0)',
       );
+    // The activation transaction already serializes profile writes. Compare the
+    // roster in one read before invoking the per-profile name-history writer.
+    const profiles = new Map<
+      string,
+      { handle: string; preview: string | null; avatar: string | null }
+    >();
+    if (syncAccount && subjects.length > 1) {
+      const rows = await this.db
+        .prepare(
+          `SELECT s.id,s.handle,i.preview,a.value AS avatar
+         FROM subjects s LEFT JOIN subject_images i ON i.subject=s.id
+         LEFT JOIN settings a ON a.key='preview.avatar-source.' || s.id
+         WHERE s.id IN (SELECT value FROM json_array_elements_text(?::json))`,
+        )
+        .all<{ id: string; handle: string; preview: string | null; avatar: string | null }>(
+          JSON.stringify(subjects.map(({ id }) => id)),
+        );
+      for (const row of rows) profiles.set(row.id, row);
+    }
     for (const subject of subjects) {
-      await this.add(subject, syncAccount);
+      const old = profiles.get(subject.id);
+      if (
+        !old ||
+        (!subject.subjectProfilePending && old.handle !== subject.handle) ||
+        (subject.previewSourceUrl && old.preview !== subject.previewSourceUrl) ||
+        (subject.avatarSourceUrl && old.avatar !== subject.avatarSourceUrl)
+      ) {
+        await this.add(subject, syncAccount);
+        profiles.delete(subject.id); // Later occurrences must observe this write.
+      }
       // Existing per-model choices survive ordinary sync and online transitions.
       if (
         existing &&
