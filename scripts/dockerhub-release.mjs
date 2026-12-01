@@ -22,6 +22,57 @@ export function assertSourceTag(version, taggedCommit, commit) {
     throw new Error(`v${version} already points to ${taggedCommit}. Choose a new version.`);
 }
 
+export function verifiedCi(run, jobs, sha) {
+  return (
+    run.head_sha === sha &&
+    run.head_branch === 'main' &&
+    run.head_repository?.full_name === image &&
+    run.path === '.github/workflows/ci.yml' &&
+    ['push', 'workflow_dispatch'].includes(run.event) &&
+    run.status === 'completed' &&
+    run.conclusion === 'success' &&
+    jobs.some(
+      (job) =>
+        job.name === 'Full verification' &&
+        job.status === 'completed' &&
+        job.conclusion === 'success',
+    )
+  );
+}
+
+async function verifyCi() {
+  const sha = process.env.GITHUB_SHA;
+  if (!/^[a-f0-9]{40}$/.test(sha)) throw Error('Missing release commit');
+  const api = async (path) => {
+    const response = await fetch(`https://api.github.com/repos/${image}/actions/${path}`, {
+      headers: {
+        Authorization: `Bearer ${process.env.GH_TOKEN}`,
+        Accept: 'application/vnd.github+json',
+      },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) throw Error(`GitHub CI lookup failed (${response.status})`);
+    return response.json();
+  };
+  const { workflow_runs: runs } = await api(
+    `workflows/ci.yml/runs?branch=main&head_sha=${sha}&per_page=100`,
+  );
+  const run = runs.find(
+    (r) =>
+      ['push', 'workflow_dispatch'].includes(r.event) && r.head_repository?.full_name === image,
+  );
+  if (run?.status === 'completed' && run.conclusion === 'success') {
+    const { jobs } = await api(`runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
+    if (verifiedCi(run, jobs, sha)) {
+      console.log(`Full CI verified for ${sha}: ${run.html_url}`);
+      return;
+    }
+  }
+  throw Error(
+    'Complete full CI on main for this exact commit before publishing. Use Run workflow in CI if needed.',
+  );
+}
+
 function plan() {
   const commit = git('rev-parse', 'HEAD').trim();
   if (commit !== process.env.GITHUB_SHA) throw new Error('Release source does not match the run');
@@ -110,6 +161,8 @@ export function renderOverview({ version, chinese, english, compose }) {
 async function main() {
   const [command, value] = process.argv.slice(2);
   switch (command) {
+    case 'verify-ci':
+      return verifyCi();
     case 'plan':
       plan();
       break;

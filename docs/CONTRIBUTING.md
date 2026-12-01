@@ -70,10 +70,10 @@ docker compose -f compose.yml -f deploy/compose.build.yml up -d --build
 
 ## 验证与发布
 
-每次推送 `main` 或提交面向 `main` 的 PR 都运行 CI。检查覆盖格式、类型、测试、构建、依赖审计、Compose 配置和完整 Chromium 回归。浏览器使用 QA 镜像中已编译的服务与页面。发布工作流复用相同门槛。
+推送 `main` 和面向 `main` 的 PR 会按改动运行 CI。日常纯文档改动核对链接与当前版本说明，常规代码改动运行格式、类型、工作区测试、构建、依赖审计、Compose 校验和五个核心浏览器场景。根版本尚未打标签时，推送到 `main` 会完整验证候选版本。完整模式将全部 Chromium 场景分成三组，分别使用独立的数据库，并行运行。也可在 GitHub 的 CI 页面手动对 `main` 运行完整验证。
 
 1. 准备发版时，同步更新根目录与三个工作区 `package.json` 的版本和 `package-lock.json`，并在[更新日志](CHANGELOG.md)顶部添加对应的 `## X.Y.Z`，写明中英文用户可见变更和必要的升级说明。推送 `main`，等待 CI 通过。
-2. 在 GitHub 打开 [Actions → Publish release](https://github.com/biuzhaoge/st-vault/actions/workflows/dockerhub.yml)，点击 **Run workflow**，选择 `main`。工作流以触发时的提交为准，从根目录 `package.json` 读取版本，并复用 CI。
+2. 在 GitHub 打开 [Actions → Publish release](https://github.com/biuzhaoge/st-vault/actions/workflows/dockerhub.yml)，点击 **Run workflow**，选择 `main`。发布读取根目录的版本，只接受本仓库同一 `main` 提交、同一次 CI 尝试的 `Full verification` 成功记录，然后构建镜像。
 3. 发布前，两个原生架构分别从 Debian 获取当前发行版签名的 `*-security/main` 软件包索引，并对比成品中的已安装二进制包。索引不可用或镜像包版本低于安全仓库时，发布会停止。该检查覆盖安全仓库当前列出的包。已并入基础发行库的历史修订需另查，独立复制的 Node.js、PostgreSQL 和自编 FFmpeg 也需分别核验。
 4. 两个原生架构分别完成启动、关闭及数据库恢复测试后，工作流创建 `vX.Y.Z` 源码标签、`X.Y.Z` 双架构镜像和带更新日志的 GitHub Release。当前 `main` 的发布会更新 Docker Hub 的 `latest` 及 Overview。若 `main` 在构建期间前进，仍可通过固定版本取得结果。
 

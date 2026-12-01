@@ -59,13 +59,21 @@ try {
   );
   const errors = [],
     writes = [],
-    seeks = [];
+    seeks = [],
+    playbackRequests = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('request', (request) => {
     if (request.method() !== 'POST') return;
     const target = new URL(request.url()).pathname;
     if (target.endsWith('/unit-favorites')) writes.push(request.postDataJSON());
-    if (target === '/api/playback') seeks.push(request);
+    if (target === '/api/playback') {
+      playbackRequests.push(request);
+      const body = request.postDataJSON();
+      // In a fixed selection, opening a window or targeting a card is navigation.
+      // Automatic continuation uses the same endpoint and can arrive during a click.
+      if (body.unitId || body.windowMs || body.fromMs == null || body.toMs == null)
+        seeks.push(request);
+    }
   });
   await page.route('**/*', (route) =>
     new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort(),
@@ -183,6 +191,15 @@ try {
   const before = await currentKey();
   const target = await key(4);
   assert.notEqual(target, before);
+  // Finish loading the actual photographs before measuring individual animation frames.
+  await page.waitForFunction(
+    () => {
+      const photos = [...document.querySelectorAll('.snapshot-grid .snapshot-cell img')];
+      return photos.length === 30 && photos.every((img) => img.complete && img.naturalWidth > 0);
+    },
+    undefined,
+    { timeout: 60000 },
+  );
   const seekCount = seeks.length;
   await verifyDoubleDuringReturn(page, cards.nth(4));
   assert.equal(writes.length, 1, 'A double click must issue exactly one favorite command');
@@ -691,6 +708,21 @@ try {
     'Keyboard navigation still shows the focus outline',
   );
   assert.deepEqual(errors, []);
+  const nextTargets = new Set();
+  const continuationKey = (body, at) =>
+    JSON.stringify([body.subjectId, body.fromMs, body.toMs, at]);
+  for (const request of playbackRequests) {
+    const body = request.postDataJSON();
+    if (!seeks.includes(request))
+      assert(
+        nextTargets.has(continuationKey(body, body.targetUtcMs)),
+        'A preload must follow a point advertised by an earlier manifest in the same selection',
+      );
+    const reply = await request.response();
+    if (!reply?.ok() || request.failure()) continue;
+    const manifest = await reply.json();
+    if (manifest.nextAtMs != null) nextTargets.add(continuationKey(body, manifest.nextAtMs));
+  }
   console.log(
     '[qa] Chromium verified distinct click and double click, painted favorite and selection states, exact selected commands, touch consumption, range inversion and bidirectional page dwell.',
   );

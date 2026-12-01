@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import { createRequire } from 'node:module';
 
 const ignored = new Set(['node_modules', 'build', 'dist', '.git', '.local', 'data', 'media']);
 function filesUnder(root, directory) {
@@ -39,6 +39,7 @@ export function checkMarkdown(root, file) {
 }
 
 export function checkSourceBoundaries(root, files) {
+  const ts = createRequire(import.meta.url)('typescript');
   const failures = [],
     graph = new Map();
   for (const file of files.filter((name) => /\.tsx?$/.test(name))) {
@@ -119,8 +120,7 @@ export function checkSourceBoundaries(root, files) {
   return failures;
 }
 
-export function checkRepository(root) {
-  const sources = ['apps', 'packages'].flatMap((directory) => filesUnder(root, directory));
+export function checkRepository(root, docsOnly = false) {
   const markdown = [
     ...readdirSync(root, { withFileTypes: true })
       .filter((entry) => entry.isFile() && /^README(?:\.[\w-]+)?\.md$/.test(entry.name))
@@ -130,14 +130,22 @@ export function checkRepository(root) {
       .filter((file) => file.endsWith('.md')),
   ];
   return [
-    ...checkSourceBoundaries(root, sources),
+    ...(docsOnly
+      ? []
+      : checkSourceBoundaries(
+          root,
+          ['apps', 'packages'].flatMap((directory) => filesUnder(root, directory)),
+        )),
     ...markdown.flatMap((file) => checkMarkdown(root, file)),
   ];
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const failures = checkRepository(fileURLToPath(new URL('../', import.meta.url)));
+  const failures = checkRepository(
+    fileURLToPath(new URL('../', import.meta.url)),
+    process.argv.includes('--docs'),
+  );
   for (const failure of failures) console.error(failure);
   if (failures.length) process.exitCode = 1;
-  else console.log('Repository links, source boundaries and runtime import graph are valid.');
+  else console.log('Repository checks passed.');
 }

@@ -12,6 +12,9 @@ jobs:
   plan:
     if: github.repository == 'biuzhaoge/st-vault' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
     steps:
@@ -21,6 +24,10 @@ jobs:
           persist-credentials: false
       - id: plan
         run: node scripts/dockerhub-release.mjs plan
+      - name: Verify the full CI result for this main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/dockerhub-release.mjs verify-ci
       - env:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
@@ -28,11 +35,8 @@ jobs:
             echo '::error::Configure the DOCKERHUB_TOKEN repository secret.'
             exit 1
           fi
-  verify:
-    needs: plan
-    uses: ./.github/workflows/ci.yml
   runtime:
-    needs: [plan, verify]
+    needs: plan
     strategy:
       fail-fast: false
       matrix:

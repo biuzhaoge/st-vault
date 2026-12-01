@@ -4,13 +4,31 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      scope: ${{ steps.plan.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        run: node scripts/ci-plan.mjs
+      - name: Check documentation links and release notes
+        if: steps.plan.outputs.scope == 'docs'
+        run: |
+          node scripts/check-repository.mjs --docs
+          VERSION="$(node -p 'require("./package.json").version')" node scripts/dockerhub-release.mjs notes "$RUNNER_TEMP/notes.md"
   verify:
+    needs: plan
+    if: needs.plan.outputs.scope != 'docs'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -21,5 +39,34 @@ jobs:
       - run: docker build --target qa -t st-vault:qa -f deploy/Dockerfile .
       - run: docker run --rm --network none st-vault:qa npm run check
       - run: docker run --rm --entrypoint npm st-vault:qa audit --omit=dev --audit-level=high
-      - name: Run the browser suite against the compiled release
-        run: docker run --rm --network none --shm-size=1g st-vault:qa npm run test:browser
+      - name: Smoke test the main user flows
+        if: needs.plan.outputs.scope == 'smoke'
+        run: docker run --rm --network none --shm-size=1g st-vault:qa npm run test:browser -- --smoke
+  browser:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: docker build --target qa -t st-vault:qa -f deploy/Dockerfile .
+      - name: Run the Chromium group on its own database
+        env:
+          GROUP: ${{ matrix.group }}
+        run: docker run --rm --network none --shm-size=1g st-vault:qa npm run test:browser -- "--group=$GROUP"
+  full:
+    name: Full verification
+    needs: [plan, verify, browser]
+    if: always() && needs.plan.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CHECKS: ${{ needs.verify.result }}
+          BROWSER: ${{ needs.browser.result }}
+        run: '[[ "$CHECKS" == success && "$BROWSER" == success ]]'
