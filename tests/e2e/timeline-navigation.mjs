@@ -274,7 +274,11 @@ try {
       const rect = node.getBoundingClientRect();
       return rect.bottom > box.top && rect.top < box.bottom;
     });
-    return lanes.length > 0 && lanes.every((node) => node.getAttribute('aria-busy') === 'false');
+    return (
+      root.dataset.scrolling === 'false' &&
+      lanes.length > 0 &&
+      lanes.every((node) => node.dataset.trackState === 'ready')
+    );
   };
   await page.waitForFunction(visibleReady);
   const scroller = page.locator('.track-table-scroll');
@@ -321,6 +325,7 @@ try {
       .slice(0, 2)
       .map((row) => row.dataset.subjectId);
   });
+  let denseBucketCount;
   let releaseExpansion;
   const expansionGate = new Promise((resolve) => (releaseExpansion = resolve));
   await routes.route(page, '**/api/workbench?*', async (route) => {
@@ -331,6 +336,11 @@ try {
     const bounds = { from: Number(query.get('from')), to: Number(query.get('to')) };
     const bucketCount = Number(query.get('buckets'));
     const step = (bounds.to - bounds.from) / bucketCount;
+    if (
+      bounds.to - bounds.from === 7 * 86400000 &&
+      packet.rows?.some((row) => row.subjectId === denseId)
+    )
+      denseBucketCount = bucketCount;
     for (const row of packet.rows ?? []) {
       if (row.subjectId !== denseId && row.subjectId !== tinyId) continue;
       row.coverage.fromMs = bounds.from;
@@ -398,12 +408,13 @@ try {
     },
     { denseId, tinyId },
   );
+  assert.equal(denseBucketCount, 84);
   await page.waitForTimeout(400);
   console.log(
     JSON.stringify(
       await page.evaluate(
-        ({ denseId, tinyId }) => ({
-          denseBucketCount: 168,
+        ({ denseId, tinyId, denseBucketCount }) => ({
+          denseBucketCount,
           denseSurfaceCount: document.querySelectorAll(
             `[data-subject-id="${denseId}"] .recording-line > .track-clip`,
           ).length,
@@ -411,7 +422,7 @@ try {
             .querySelector(`[data-subject-id="${tinyId}"] .recording-line > .track-clip`)
             .getBoundingClientRect().width,
         }),
-        { denseId, tinyId },
+        { denseId, tinyId, denseBucketCount },
       ),
     ),
   );
@@ -470,7 +481,7 @@ try {
     await page.waitForFunction(() => window.__navigationReveal.expected, null, { timeout: 6000 });
     const result = await page.evaluate(() => window.__navigationReveal);
     assert.deepEqual([...result.order].sort(), [...result.expected].sort());
-    // A slow upper row may arrive after the loader's bounded ordering window.
+    // A cold upper row may arrive after an already available lower row.
     // Rows available together still have to paint from top to bottom.
     for (const [index, upper] of result.expected.entries())
       for (const lower of result.expected.slice(index + 1))

@@ -4,9 +4,23 @@ import type { FastifyInstance } from 'fastify';
 import type { ArchivePort } from '../ports.js';
 import type { CoverageResponse, StatusHistoryResponse } from '@st-vault/api-schema';
 import { describe, it, expect, vi } from 'vitest';
-import { registerWorkbench, type WorkbenchOptions } from './workbench.js';
+import { registerWorkbench as registerRoute, type WorkbenchOptions } from './workbench.js';
+import type { CalendarArchive } from '../archive/calendar-window.js';
 
-type Archive = Pick<ArchivePort, 'workbenchRow'>;
+type Archive = Pick<ArchivePort, 'workbenchRow'> &
+  Partial<Pick<ArchivePort, 'workbenchRows'>> &
+  CalendarArchive;
+function registerWorkbench(app: FastifyInstance, archive: Archive, options?: WorkbenchOptions) {
+  registerRoute(
+    app,
+    {
+      ...archive,
+      workbenchRows:
+        archive.workbenchRows ?? (() => Promise.reject(new Error('unexpected overview'))),
+    },
+    options,
+  );
+}
 const url = '/api/workbench?ids=stripchat:1&from=0&to=3600000&buckets=360';
 const coverage = (subjectId = 'stripchat:1'): CoverageResponse => ({
   subjectId,
@@ -44,6 +58,17 @@ const status = (subjectId = 'stripchat:1'): StatusHistoryResponse => ({
 const rowData = (id: string) => ({ coverage: coverage(id), status: status(id) });
 const basic = (): Archive => ({
   workbenchRow: vi.fn((id: string) => Promise.resolve(rowData(id))),
+  workbenchRows: vi.fn((ids: string[]) =>
+    Promise.resolve({
+      rows: ids.map((subjectId) => ({
+        subjectId,
+        ...rowData(subjectId),
+        pendingRanges: [{ fromMs: 0, toMs: 1 }],
+      })),
+      hourRows: ids.length,
+      pendingHours: ids.length,
+    }),
+  ),
 });
 function appFor(archive: Archive, options?: WorkbenchOptions): FastifyInstance {
   const app = Fastify();
@@ -67,9 +92,23 @@ describe('bounded batched workbench reads', () => {
     const app = appFor(archive);
     try {
       const precise = url.replace('buckets=360', 'buckets=720');
-      await app.inject(precise + '&overview=1');
+      const response = await app.inject(
+        precise.replace('stripchat:1', 'stripchat:1,stripchat:2') + '&overview=1',
+      );
+      expect(
+        response
+          .json<{ rows: { pendingRanges: unknown }[] }>()
+          .rows.map((row) => row.pendingRanges),
+      ).toEqual([[{ fromMs: 0, toMs: 1 }], [{ fromMs: 0, toMs: 1 }]]);
+      expect(archive.workbenchRows).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(archive.workbenchRows!).mock.calls[0].slice(0, 4)).toEqual([
+        ['stripchat:1', 'stripchat:2'],
+        0,
+        3600000,
+        180,
+      ]);
       await app.inject(precise);
-      expect(vi.mocked(archive.workbenchRow).mock.calls.map((call) => call[3])).toEqual([180, 720]);
+      expect(vi.mocked(archive.workbenchRow).mock.calls.map((call) => call[3])).toEqual([720]);
     } finally {
       await app.close();
     }
@@ -77,19 +116,27 @@ describe('bounded batched workbench reads', () => {
   it('keeps status totals on half-day boundaries for reusable directory blocks', async () => {
     const half = 12 * 3600000;
     const app = appFor({
-      workbenchRow: (id) =>
+      ...basic(),
+      workbenchRows: ([id]) =>
         Promise.resolve({
-          coverage: coverage(id),
-          status: {
-            subjectId: id,
-            fromMs: 0,
-            toMs: 2 * half,
-            buckets: [0, half].map((fromMs) => ({
-              fromMs,
-              toMs: fromMs + half,
-              durationsMs: { UNKNOWN: 0, PUBLIC: half, PRIVATE: 0, OFFLINE: 0 },
-            })),
-          },
+          hourRows: 24,
+          pendingHours: 0,
+          rows: [
+            {
+              subjectId: id,
+              coverage: coverage(id),
+              status: {
+                subjectId: id,
+                fromMs: 0,
+                toMs: 2 * half,
+                buckets: [0, half].map((fromMs) => ({
+                  fromMs,
+                  toMs: fromMs + half,
+                  durationsMs: { UNKNOWN: 0, PUBLIC: half, PRIVATE: 0, OFFLINE: 0 },
+                })),
+              },
+            },
+          ],
         }),
     });
     try {

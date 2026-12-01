@@ -14,6 +14,8 @@ interface Row {
 }
 interface Entry {
   data: TrackData;
+  pendingDelay: number;
+  pendingRetryAt: number;
   scope: string;
   order: number;
 }
@@ -40,8 +42,6 @@ export class TrackLoader {
   private requestOrder = 0;
   private closed = false;
   private retry: ReturnType<typeof setTimeout> | undefined;
-  private reveal: ReturnType<typeof setTimeout> | undefined;
-  private orderedUntil = 0;
   constructor(
     private readonly fetchRows: (
       ids: string[],
@@ -86,15 +86,11 @@ export class TrackLoader {
     const rows = new Map<string, { data: TrackData | undefined; failed: boolean }>();
     const currentWindow =
       this.plan?.fromMs === from && this.plan.toMs === to && this.plan.buckets === buckets;
-    let waiting = false;
-    // Preserve visual order briefly while parallel batches arrive together.
-    const ordered = Date.now() < this.orderedUntil;
     for (const id of ids) {
-      const cached = waiting && ordered ? undefined : this.get(id, from, to);
+      const cached = this.get(id, from, to);
       const data = cached && coversWindow(cached, from, to) ? cached : undefined;
       const failed = currentWindow && this.failed(id);
       if (data || failed) rows.set(id, { data, failed });
-      else waiting = true;
     }
     return rows;
   }
@@ -104,17 +100,6 @@ export class TrackLoader {
   }
   update(plan: TrackPlan): void {
     if (this.closed) return;
-    const previousPlan = this.plan;
-    if (
-      !previousPlan ||
-      scope(previousPlan) !== scope(plan) ||
-      previousPlan.paused !== plan.paused ||
-      previousPlan.visible.join('|') !== plan.visible.join('|')
-    ) {
-      this.orderedUntil = Date.now() + 180;
-      clearTimeout(this.reveal);
-      this.reveal = undefined;
-    }
     this.plan = plan;
     if (plan.paused) clearTimeout(this.retry);
     const wanted = new Set(plan.visible);
@@ -142,7 +127,6 @@ export class TrackLoader {
       }
     }
     this.start();
-    this.scheduleReveal();
   }
   pause(): void {
     if (this.plan && !this.plan.paused) this.update({ ...this.plan, paused: true });
@@ -163,31 +147,11 @@ export class TrackLoader {
   close(): void {
     this.closed = true;
     clearTimeout(this.retry);
-    clearTimeout(this.reveal);
     for (const flight of this.running) flight.controller.abort();
     this.running.clear();
     this.entries.clear();
     this.resolved.clear();
     this.failures.clear();
-  }
-  private scheduleReveal(): void {
-    const plan = this.plan;
-    if (!plan || plan.paused || this.reveal || Date.now() >= this.orderedUntil) return;
-    let waiting = false;
-    for (const id of plan.visible) {
-      const data = this.get(id, plan.fromMs, plan.toMs);
-      if (!data || !coversWindow(data, plan.fromMs, plan.toMs)) {
-        if (!this.failed(id)) waiting = true;
-      } else if (waiting) {
-        // Give nearby rows a brief ordered reveal. An unresponsive upper batch
-        // must not hide content already received in an independent lower batch.
-        this.reveal = setTimeout(() => {
-          this.reveal = undefined;
-          if (!this.closed) this.changed();
-        }, this.orderedUntil - Date.now());
-        break;
-      }
-    }
   }
   private start(): void {
     clearTimeout(this.retry);
@@ -197,28 +161,31 @@ export class TrackLoader {
       retryAt = (id: string): number => {
         const failure = this.failures.get(id);
         // A fresh content revision cannot shorten transport/server backoff.
-        return failure && (failure.transient || failure.scope === key) ? failure.retryAt : 0;
+        const entry = this.entries.get(cacheKey(id, plan));
+        return Math.max(
+          entry?.scope === key ? entry.pendingRetryAt : 0,
+          failure && (failure.transient || failure.scope === key) ? failure.retryAt : 0,
+        );
       },
       pending = (id: string): boolean =>
         [...this.running].some(
           (flight) => cacheKey(id, flight.plan) === cacheKey(id, plan) && flight.ids.includes(id),
         ),
-      needs = (id: string): boolean =>
-        this.entries.get(cacheKey(id, plan))?.scope !== key &&
-        Date.now() >= retryAt(id) &&
-        !pending(id);
+      incomplete = (id: string): boolean => {
+        const entry = this.entries.get(cacheKey(id, plan));
+        return entry?.scope !== key || !!entry.data.pendingRanges?.length;
+      },
+      needs = (id: string): boolean => incomplete(id) && Date.now() >= retryAt(id) && !pending(id);
     const wanted = [...new Set(plan.visible)].slice(0, this.limit);
     while (this.running.size < (this.options.concurrency ?? 2)) {
-      // Match the server's three-row execution wave: an atomic response should
-      // not hold completed visible rows behind a second wave in the same packet.
-      const ids = wanted.filter(needs).slice(0, this.options.batchSize ?? 3);
+      const ids = wanted.filter(needs).slice(0, this.options.batchSize ?? 24);
       if (!ids.length) break;
       this.load(plan, ids, key);
     }
     const now = Date.now();
     const next = Math.min(
       ...wanted
-        .filter((id) => !pending(id) && this.entries.get(cacheKey(id, plan))?.scope !== key)
+        .filter((id) => !pending(id) && incomplete(id))
         .map(retryAt)
         .filter((at) => at > now),
     );
@@ -239,10 +206,19 @@ export class TrackLoader {
         for (const row of rows) {
           const rowKey = cacheKey(row.subjectId, plan);
           if (this.superseded(row.subjectId, plan, current.order)) continue;
+          const previous = this.entries.get(rowKey);
+          const pendingDelay = row.data.pendingRanges?.length
+            ? Math.min(
+                5000,
+                previous?.scope === key && previous.pendingDelay ? previous.pendingDelay * 2 : 300,
+              )
+            : 0;
           this.entries.delete(rowKey);
           // Keep usable data until the next read covers the newer observation.
           this.entries.set(rowKey, {
             data: row.data,
+            pendingDelay,
+            pendingRetryAt: pendingDelay ? Date.now() + pendingDelay : 0,
             scope: current.invalidated.has(row.subjectId) ? '' : key,
             order: current.order,
           });
@@ -251,7 +227,6 @@ export class TrackLoader {
         while (this.entries.size > this.limit)
           this.entries.delete(this.entries.keys().next().value!);
         this.resolved.clear();
-        this.scheduleReveal();
         this.changed();
       })
       .catch((error) => {

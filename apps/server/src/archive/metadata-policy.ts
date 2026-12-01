@@ -115,6 +115,7 @@ const ordinaryReads = new Set([
   'timeline',
   'coverage',
   'workbenchRow',
+  'workbenchRows',
   'snapshotPages',
   'snapshotUnit',
   'snapshotForSegment',

@@ -7,7 +7,7 @@ import {
 } from '../../shared/lib/deletion-projection';
 
 const half = 12 * 3600000;
-const width = 600000;
+const width = 900000;
 function packet(ids: string[], fromMs: number, toMs: number): WorkbenchResponse {
   return {
     rows: ids.map((subjectId) => {
@@ -167,4 +167,22 @@ it('keeps unread media from adjoining blocks and bypasses cached colors for a pe
   } finally {
     clearDeletionProjections();
   }
+});
+
+it('keeps ready half-days and retries only the half-day containing cold hours', async () => {
+  const fetch = vi.fn(async (ids: string[], from: number, to: number) => {
+    const result = packet(ids, from, to);
+    if (from === 0) result.rows[0].pendingRanges = [{ fromMs: half, toMs: half + width }];
+    return result;
+  });
+  const blocks = new DirectoryBlocks(fetch);
+  const read = () =>
+    blocks.read(['a'], 0, 2 * half, (2 * half) / width, new AbortController().signal);
+  expect((await read()).rows[0].pendingRanges).toEqual([{ fromMs: half, toMs: half + width }]);
+  expect((await read()).rows[0].pendingRanges).toEqual([]);
+  await read();
+  expect(fetch.mock.calls.map(([, from, to]) => [from, to])).toEqual([
+    [0, 2 * half],
+    [half, 2 * half],
+  ]);
 });

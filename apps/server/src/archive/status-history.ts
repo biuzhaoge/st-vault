@@ -62,6 +62,7 @@ export async function readStatusHistory(
   fromMs: number,
   toMs: number,
   count: number,
+  observedThrough = Date.now(),
 ): Promise<StatusHistoryResponse> {
   const duration = toMs - fromMs;
   const buckets = Array.from({ length: count }, (_, index) => {
@@ -73,7 +74,7 @@ export async function readStatusHistory(
       durationsMs: { PUBLIC: 0, PRIVATE: 0, OFFLINE: 0, UNKNOWN: to - from },
     };
   });
-  const before = Math.min(toMs, Date.now());
+  const before = Math.min(toMs, observedThrough);
   const nextPage = db.prepare(
     `SELECT start,"end",status FROM status_intervals
      WHERE subject=? AND start>? AND start<? ORDER BY start LIMIT ${pageSize}`,

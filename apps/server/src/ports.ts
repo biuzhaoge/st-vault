@@ -85,6 +85,16 @@ export type MediaChange =
   | { kind: 'commit'; segment: Segment }
   | { kind: 'delete'; subjectId: string; fromMs: number; toMs: number };
 export type UnfollowedSubjectResult = 'retained' | 'purged' | 'missing' | 'stale';
+export interface DirectoryBatch {
+  rows: {
+    subjectId: string;
+    coverage: CoverageResponse;
+    status: StatusHistoryResponse;
+    pendingRanges?: MediaTimeRange[];
+  }[];
+  hourRows: number;
+  pendingHours: number;
+}
 export interface ArchivePort {
   /** Background source/maintenance reads must not consume playback execution reserves. */
   withBackgroundReads?<T>(action: () => Promise<T>): Promise<T>;
@@ -268,6 +278,15 @@ export interface ArchivePort {
     includeProtection?: boolean,
     signal?: AbortSignal,
   ): Promise<CoverageResponse>;
+  workbenchRows(
+    ids: string[],
+    from: number,
+    to: number,
+    buckets: number,
+    protection: string[],
+    signal?: AbortSignal,
+    ranges?: MediaTimeRange[],
+  ): Promise<DirectoryBatch>;
   workbenchRow(
     subjectId: string,
     fromMs: number,

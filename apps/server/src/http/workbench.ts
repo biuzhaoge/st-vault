@@ -28,7 +28,7 @@ export interface WorkbenchOptions {
   mediaBusy?: () => boolean;
 }
 
-type WorkbenchArchive = Pick<ArchivePort, 'workbenchRow'> & CalendarArchive;
+type WorkbenchArchive = Pick<ArchivePort, 'workbenchRow' | 'workbenchRows'> & CalendarArchive;
 interface Row {
   subjectId: string;
   coverage: CoverageResponse;
@@ -123,6 +123,7 @@ export function registerWorkbench(
   const rowSlots = new MediaBudget(options.totalRowConcurrency ?? 8, options.mediaBusy);
   let closed = false;
   let lastDiagnosticAt = -Infinity;
+  const lastOverviewSample = { cold: -Infinity, warm: -Infinity };
   app.get('/api/workbench', async (request, reply) => {
     const query = querySchema.parse(request.query);
     const buckets = query.overview ? Math.min(query.buckets, MAX_DIRECTORY_BUCKETS) : query.buckets;
@@ -135,6 +136,9 @@ export function registerWorkbench(
     const { signal } = controller;
     let abortedAt: number | undefined;
     let abortSource: AbortSource | undefined;
+    let hourRows = 0,
+      pendingHours = 0,
+      pendingSubjects = 0;
     let maxRowQueueMs = 0,
       maxArchiveReadMs = 0,
       rowsAdmitted = 0,
@@ -168,7 +172,7 @@ export function registerWorkbench(
             abort('read-error');
             throw error;
           });
-      const readRow = async (subjectId: string): Promise<Row | null> => {
+      const withSlot = async <T>(count: number, load: () => Promise<T>): Promise<T | null> => {
         const queuedAt = performance.now();
         let release: () => void;
         try {
@@ -176,7 +180,7 @@ export function registerWorkbench(
         } catch (error) {
           if (signal.aborted && error instanceof ProviderError && error.code === 'cancelled') {
             // An aborted waiter must not mask the read failure that cancelled it.
-            rowsCancelledWhileWaiting++;
+            rowsCancelledWhileWaiting += count;
             return null;
           }
           throw error;
@@ -185,34 +189,58 @@ export function registerWorkbench(
         }
         try {
           if (signal.aborted) return null;
-          rowsAdmitted++;
+          rowsAdmitted += count;
           const admittedAt = performance.now();
-          const result = await read(() =>
-            archive.workbenchRow(
-              subjectId,
-              query.from,
-              query.to,
-              buckets,
-              query.protection?.includes(subjectId) ?? false,
-              signal,
-              ...(ranges ? [ranges] : []),
-            ),
-          ).finally(() => {
+          return await read(load).finally(() => {
             maxArchiveReadMs = Math.max(maxArchiveReadMs, performance.now() - admittedAt);
           });
-          if (signal.aborted || !result) return null;
-          rowsBuilt++;
-          return {
-            subjectId,
-            coverage: {
-              ...result.coverage,
-              buckets: result.coverage.buckets.filter((bucket) => bucket.coveredMs > 0),
-            },
-            status: compactStatus(result.status, !!query.overview),
-          };
         } finally {
           release();
         }
+      };
+      const compact = (row: Row): Row => ({
+        ...row,
+        coverage: {
+          ...row.coverage,
+          buckets: row.coverage.buckets.filter((bucket) => bucket.coveredMs > 0),
+        },
+        status: compactStatus(row.status, !!query.overview),
+      });
+      if (query.overview) {
+        const batch = await withSlot(query.ids.length, () =>
+          archive.workbenchRows(
+            query.ids,
+            query.from,
+            query.to,
+            buckets,
+            query.protection ?? [],
+            signal,
+            ranges,
+          ),
+        );
+        if (!batch || signal.aborted) return;
+        hourRows = batch.hourRows;
+        pendingHours = batch.pendingHours;
+        pendingSubjects = batch.rows.filter((row) => row.pendingRanges?.length).length;
+        rowsBuilt = batch.rows.length;
+        await deliver(reply, batch.rows.map(compact), signal);
+        return;
+      }
+      const readRow = async (subjectId: string) => {
+        const result = await withSlot(1, () =>
+          archive.workbenchRow(
+            subjectId,
+            query.from,
+            query.to,
+            buckets,
+            query.protection?.includes(subjectId) ?? false,
+            signal,
+            ...(ranges ? [ranges] : []),
+          ),
+        );
+        if (!result || signal.aborted) return null;
+        rowsBuilt++;
+        return compact({ subjectId, ...result });
       };
       const worker = async (): Promise<void> => {
         while (!signal.aborted && index < query.ids.length) {
@@ -245,12 +273,23 @@ export function registerWorkbench(
       reply.raw.removeListener('close', disconnected);
       const finished = performance.now(),
         elapsedMs = finished - started;
-      if ((signal.aborted || elapsedMs >= 500) && finished - lastDiagnosticAt >= 10000) {
+      const summaryState = pendingHours ? 'cold' : 'warm';
+      const sampleOverview =
+        query.overview &&
+        !signal.aborted &&
+        rowsBuilt &&
+        finished - lastOverviewSample[summaryState] >= 60000;
+      if (
+        sampleOverview ||
+        ((signal.aborted || elapsedMs >= 500) && finished - lastDiagnosticAt >= 10000)
+      ) {
+        if (sampleOverview) lastOverviewSample[summaryState] = finished;
         lastDiagnosticAt = finished;
         request.log.info({
           event: 'workbench_batch_timing',
           spanHours: (query.to - query.from) / 3600000,
           buckets,
+          ...(query.overview ? { summaryState, hourRows, pendingHours, pendingSubjects } : {}),
           rowsRequested: query.ids.length,
           rowsAdmitted,
           rowsBuilt,

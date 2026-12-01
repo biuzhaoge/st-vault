@@ -95,7 +95,7 @@ docker compose -f compose.yml -f deploy/compose.build.yml up -d --build
 
 ## 性能边界与诊断
 
-在隔离 QA 镜像内运行 `node scripts/benchmarks/media-priority.mjs overview` 可复现六路录制对照。两版使用相同的 4 核、2 GiB 配额和 `--network none`，旧版以 `baseline` 参数运行同一套基准脚本及媒体生成器。每路实际接收、落盘 62 个两秒分片，片源每 600 毫秒发布一个。24 轮重复进入一天、扩到七天、平移半天和滚动，计时至六个可见行数据就绪。另记录截图认领等待、首个分片提交至 JPEG 发布、cgroup CPU 与块设备计数、PostgreSQL WAL。夹具构建和数据库关闭位于采样窗口之外。尾参 1 或 2 指定同时浏览的工作台数。用 STV_QA_DECODE_FFMPEG 指向同一正式镜像中的 FFmpeg，可让两版使用相同的生产解码器。正式比较逐轮交替运行两个版本。[Linux 容器计数器](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#io-interface-files)
+在隔离 QA 镜像内运行 `node scripts/benchmarks/media-priority.mjs overview` 可复现六路录制对照。两版使用相同的 4 核、2 GiB 配额和 `--network none`，两版均支持目录概览时均使用 `overview` 参数，仅对尚无概览接口的旧版使用 `baseline`。每路实际接收、落盘 62 个两秒分片，片源每 600 毫秒发布一个。24 轮分别打开半天、一天、七天，随后平移半天和滚动。分别记录半天与七天首行就绪、全部六行就绪的耗时，以及 HTTP 响应总字节数。另记录截图认领等待、首个分片提交至 JPEG 发布、cgroup CPU 与块设备计数、PostgreSQL WAL。夹具构建和数据库关闭位于采样窗口之外。尾参 1 或 2 指定同时浏览的工作台数。用 STV_QA_DECODE_FFMPEG 指向同一正式镜像中的 FFmpeg，可让两版使用相同的生产解码器。正式比较逐轮交替运行两个版本。[Linux 容器计数器](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#io-interface-files)
 
 使用 `scripts/benchmarks` 的合成数据，记录 CPU/内存、存储、样本量、预热与测量范围。日志将数据库池等待、SQL 执行和 RPC 往返分开，不能把所有等待归因于 SQL。真实网络诊断在 `scripts/diagnostics`，需显式启用，独立于默认离线测试。
 

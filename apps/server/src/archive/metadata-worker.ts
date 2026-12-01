@@ -13,6 +13,7 @@ import type * as AccountSubjectsModule from './account-subjects.js';
 import type * as LayoutModule from '../../../../packages/api-schema/src/recording-layout.js';
 // The worker owns archive database access. No filesystem payload or secret is returned to HTTP.
 import { parentPort, workerData } from 'node:worker_threads';
+import { DirectoryHours } from './directory-hours.js';
 import { SqlDatabase } from '../database/sql.js';
 import { initializeBaseSchema } from '../database/catalog-schema.js';
 import { FileLease } from '../database/file-lease.js';
@@ -21,6 +22,9 @@ import { MediaPressure } from '../runtime/media-pressure.js';
 import { MediaRevisions, fillsEmptyDay } from './media-revisions.js';
 import { readStatusHistory } from './status-history.js';
 import { createCoverageReader, MINUTE, readWorkbenchHistory } from './coverage-reader.js';
+import { buildDirectoryOverview } from './directory-overview.js';
+import { sampleRanges } from './calendar-window.js';
+import { readDirectoryHours } from './directory-hours.js';
 import {
   archiveRestrictionPrefix,
   blockedUnfollowPrefix,
@@ -172,6 +176,7 @@ interface RequestInput {
   includeCleanup?: true;
   activity?: boolean;
   includeProtection?: boolean;
+  protection?: string[];
   includePendingDeletion?: boolean;
   enabled: boolean;
   excludedSubjects?: string[];
@@ -271,6 +276,7 @@ const mediaPressure =
 const mediaRoot =
   'mediaRoot' in data && typeof data.mediaRoot === 'string' ? data.mediaRoot : join(root, 'media');
 let db!: SqlDatabase;
+let directoryHours: DirectoryHours | undefined;
 let instance!: FileLease;
 let mediaInstance: FileLease | undefined;
 let library!: LibraryStorage;
@@ -504,10 +510,14 @@ try {
     await sealStatusHistory();
     await deletionStore.recover();
   });
+  directoryHours = new DirectoryHours(db, readCoverage);
+  await directoryHours.initialize();
+  directoryHours.start(mediaPressure?.busy ?? (() => false));
   port.postMessage({ ready: true });
 } catch (error) {
   console.error('metadata_initialization_failed', error);
   for (const release of [
+    () => directoryHours?.close(),
     () => library?.close(),
     async () => db?.isOpen && (await db.close()),
     async () => await privateSettings?.close(),
@@ -1701,6 +1711,34 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
         } satisfies SourceCheckpoint)
       : null;
   },
+  workbenchRows: async ({
+    ids,
+    from,
+    to,
+    buckets,
+    protection,
+    ranges = [{ fromMs: from, toMs: to }],
+  }) => {
+    const summary = await readDirectoryHours(db, ids, ranges);
+    const result = buildDirectoryOverview({ ids, from, to, buckets, ranges }, summary);
+    for (const row of result.rows) {
+      if (!protection?.includes(row.subjectId)) continue;
+      const version = await snapshotLayoutVersion(row.subjectId);
+      row.coverage.protectedSpans = [];
+      for (const range of sampleRanges(ranges, buckets)) {
+        row.coverage.protectedSpans.push(
+          ...(await personalStore.protectedCoverage(
+            row.subjectId,
+            range.fromMs,
+            range.toMs,
+            range.count,
+            version,
+          )),
+        );
+      }
+    }
+    return result;
+  },
   coverage: readCoverage,
   workbenchRow: (input) => readWorkbenchHistory(db, readCoverage, input, input.ranges),
   source: async ({ subjectId, epoch, sequence }) => {
@@ -1911,6 +1949,7 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
     return { subject, revision, candidates };
   },
   close: async ({ clean }) => {
+    await directoryHours?.close();
     await snapshotLayouts.close();
     if (clean)
       await transaction(

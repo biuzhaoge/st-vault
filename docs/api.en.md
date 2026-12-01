@@ -56,7 +56,7 @@ Live sessions belong to an administrator owner. Replay reads enforce session, ra
 
 The player and monitor wall request a slot with `POST /api/subjects/:id/live-reservation`. After receiving `{sessionId}`, they claim it on `POST /api/subjects/:id/live` for the same broadcaster using the `x-stv-live-reservation` header. Clients can supply a UUID in the same header when reserving. This lets the owner cancel a queued or newly granted slot even if the grant response was lost. Release the slot with `DELETE /api/live/:id`. Existing clients can also open a stream directly.
 
-The directory passes `overview=1` to `GET /api/workbench` for at most 180 cells per row. A cell can retain durations for multiple states. Focus views omit the option and use the requested resolution up to 720 cells.
+The directory passes `overview=1` to `GET /api/workbench`. The 12-hour and one-day views use 15-minute cells, the three-day view uses hourly cells, and the seven-day view uses two-hour cells. Each row can report `pendingRanges` for intervals awaiting summary data. Focus views omit the parameter and use the requested resolution up to 720 cells.
 
 `POST /api/playback` accepts gapPolicy values report, next, previous and next-or-previous. Deletion recovery uses next-or-previous: shrink the specified range to surviving complete units, prefer later media within it, and locate the last available instant when the cursor exceeds the remaining end. Earlier media is allowed if no later media remains. Explicit unitId reads must locate that identity rather than substitute a different unit. Empty fixed ranges return 409 coverage_gap and remain empty in the client, without searching outside. Ordinary next requests never fall back backward, preventing end-of-replay loops.
 

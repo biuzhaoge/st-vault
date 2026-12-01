@@ -69,7 +69,7 @@ export class LibraryStorage {
   async attach(db: SqlDatabase): Promise<void> {
     const tables = await db
       .prepare(
-        "SELECT tablename AS name FROM pg_tables WHERE schemaname=current_schema() AND tablename<>'stv_library_state' ORDER BY tablename",
+        "SELECT tablename AS name FROM pg_tables WHERE schemaname=current_schema() AND tablename NOT IN ('stv_library_state','directory_hours','directory_hour_progress') ORDER BY tablename",
       )
       .all<{ name: string }>();
     this.journal = await PortableTransactions.open(db.postgres, {

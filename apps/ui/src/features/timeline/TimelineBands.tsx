@@ -23,11 +23,23 @@ const STATUS_NAMES: Record<PublicStatus, string> = {
   OFFLINE: '离线',
   UNKNOWN: '未知',
 };
-export function TrackLoading({ cached, scale }: { cached?: ViewWindow; scale: TimelineScale }) {
+export function TrackLoading({
+  cached,
+  pendingRanges,
+  scale,
+}: {
+  cached?: ViewWindow;
+  pendingRanges?: ViewWindow[];
+  scale: TimelineScale;
+}) {
   if (!cached) return <span className="track-loading" aria-hidden="true" />;
   const gaps = [
     [0, Math.min(1, scale.position(cached.fromMs))],
     [Math.max(0, scale.position(cached.toMs)), 1],
+    ...(pendingRanges ?? []).map(({ fromMs, toMs }) => [
+      Math.max(0, scale.position(fromMs)),
+      Math.min(1, scale.position(toMs)),
+    ]),
   ];
   return gaps.map(([left, right], edge) =>
     right > left ? (

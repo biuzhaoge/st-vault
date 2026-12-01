@@ -13,6 +13,23 @@ class ArchiveWindowError extends Error {
   }
 }
 
+/** Carry rounding across retained ranges and reserve a cell for every later range. */
+export function sampleRanges(ranges: MediaTimeRange[], buckets: number) {
+  let duration = ranges.reduce((sum, range) => sum + range.toMs - range.fromMs, 0);
+  let remaining = Math.max(buckets, ranges.length);
+  return ranges.map(({ fromMs, toMs }, index) => {
+    const span = toMs - fromMs;
+    const count = Math.min(
+      span,
+      remaining - ranges.length + index + 1,
+      Math.max(1, Math.round((remaining * span) / duration)),
+    );
+    remaining -= count;
+    duration -= span;
+    return { fromMs, toMs, count };
+  });
+}
+
 /** A longer UTC window needs server-side proof that it has a bounded amount of visible time. */
 export async function archiveWindows(
   archive: CalendarArchive,

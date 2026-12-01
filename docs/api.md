@@ -56,7 +56,7 @@
 
 普通播放器和监控墙先调用 `POST /api/subjects/:id/live-reservation` 等待容量。返回 `{sessionId}` 后，通过 `x-stv-live-reservation` 请求头在同一主播的 `POST /api/subjects/:id/live` 认领名额。预约时可用同一请求头提供客户端生成的 UUID。即使预约响应未送达，客户端也可使用该 UUID 取消正在等待或刚刚分配的名额。名额通过 `DELETE /api/live/:id` 释放。已有客户端也可直接调用开流接口。
 
-目录调用 `GET /api/workbench` 时指定 `overview=1`，每行最多返回 180 个采样格，同格内可保留多种状态的时长。聚焦视图省略该参数，沿用请求指定的精度，上限为 720 格。
+目录调用 `GET /api/workbench` 时指定 `overview=1`。12 小时与一天视图按 15 分钟分格，三天按一小时，七天按两小时。行内的 `pendingRanges` 指示摘要尚未就绪的时段。聚焦视图省略该参数，沿用请求指定的精度，上限为 720 格。
 
 `POST /api/playback` 的 `gapPolicy` 支持 report、next、previous 和 next-or-previous。删除后重建使用 next-or-previous：先根据现存完整单元收缩指定范围，在范围内优先后续画面，游标超出剩余尾部时定位到最后可用时刻；没有后续画面时允许前一段。指定 unitId 的读取仍严格按单元身份定位，不替换为其他单元。固定范围为空返回409 coverage_gap，客户端直接呈现原选区为空，不再查范围外的边界。普通 next 请求仍不回退，防止录像续播在末尾循环。
 

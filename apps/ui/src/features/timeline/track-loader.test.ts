@@ -207,31 +207,6 @@ it('loads newly visible rows while a still useful old batch is waiting', async (
   await tick();
   loader.close();
 });
-it('caches parallel results immediately and presents the ready prefix of the current viewport', async () => {
-  const release: (() => void)[] = [],
-    queries: string[][] = [];
-  const loader = new TrackLoader(async (ids, p) => {
-    queries.push(ids);
-    await new Promise<void>((resolve) => release.push(resolve));
-    return ids.map((id) => ({ subjectId: id, data: row(id, p.fromMs, p.toMs) }));
-  }, vi.fn());
-  const visible = Array.from({ length: 20 }, (_, i) => String(i));
-  loader.update(plan(visible));
-  expect(queries).toHaveLength(2);
-  expect(queries.every((ids) => ids.length <= 6)).toBe(true);
-  release[1]();
-  await tick();
-  expect(loader.get(queries[1][0], 0, 1000)).toBeDefined();
-  expect(loader.get(queries[0][0], 0, 1000)).toBeUndefined();
-  expect([...loader.getVisible(visible, 0, 1000, 60)]).toEqual([]);
-  expect([...loader.getVisible(visible.slice(3), 0, 1000, 60).keys()]).toEqual(queries[1]);
-  release[0]();
-  await tick();
-  expect([...loader.getVisible(visible, 0, 1000, 60).keys()]).toEqual(visible.slice(0, 6));
-  loader.close();
-  for (const done of release) done();
-  await tick();
-});
 it('lets ready rows pass a failed row, including when its error is retried later', async () => {
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   const loader = new TrackLoader(
@@ -254,7 +229,7 @@ it('lets ready rows pass a failed row, including when its error is retried later
     warning.mockRestore();
   }
 });
-it('lets completed rows past a stalled first wave after a brief ordering grace', async () => {
+it('lets completed rows past a stalled first wave immediately', async () => {
   vi.useFakeTimers();
   let finish!: () => void;
   const changed = vi.fn();
@@ -274,10 +249,6 @@ it('lets completed rows past a stalled first wave after a brief ordering grace',
     const ids = ['upper', 'below'];
     loader.update(plan(ids));
     await tick();
-    expect(loader.getVisible(ids, 0, 1000, 60).size).toBe(0);
-    const notifications = changed.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(220);
-    expect(changed.mock.calls.length).toBeGreaterThan(notifications);
     expect(loader.getVisible(ids, 0, 1000, 60).get('below')?.data).toEqual(row('below'));
   } finally {
     finish();
@@ -285,29 +256,35 @@ it('lets completed rows past a stalled first wave after a brief ordering grace',
     vi.useRealTimers();
   }
 });
-it('fills two independent server execution waves before scheduling further visible rows', async () => {
-  const release: (() => void)[] = [],
-    queries: string[][] = [];
-  const loader = new TrackLoader(async (ids) => {
-    queries.push(ids);
-    await new Promise<void>((resolve) => release.push(resolve));
-    return ids.map((id) => ({ subjectId: id, data: row(id) }));
-  }, vi.fn());
+it('batches a viewport and only polls the rows with cold hours', async () => {
+  vi.useFakeTimers();
+  const visible = Array.from({ length: 30 }, (_, i) => String(i));
+  const fetch = vi.fn(async (ids: string[]) =>
+    ids.map((id) => ({
+      subjectId: id,
+      data: {
+        ...row(id),
+        pendingRanges: id === '0' && fetch.mock.calls.length <= 2 ? [{ fromMs: 0, toMs: 500 }] : [],
+      },
+    })),
+  );
+  const loader = new TrackLoader(fetch, vi.fn());
   try {
-    loader.update(plan(['a', 'b', 'c', 'd', 'e', 'f', 'g']));
-    expect(queries).toEqual([
-      ['a', 'b', 'c'],
-      ['d', 'e', 'f'],
-    ]);
-    release[1]();
+    loader.update(plan(visible));
     await tick();
-    expect(loader.get('d', 0, 1000)).toBeDefined();
-    expect(loader.get('a', 0, 1000)).toBeUndefined();
-    expect(queries[2]).toEqual(['g']);
+    expect(fetch.mock.calls.map(([ids]) => ids.length)).toEqual([24, 6]);
+    expect(loader.getVisible(visible, 0, 1000, 60).size).toBe(30);
+    expect(loader.get('0', 0, 1000)?.pendingRanges).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch.mock.calls[2][0]).toEqual(['0']);
+    expect(loader.get('0', 0, 1000)?.pendingRanges).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(fetch).toHaveBeenCalledTimes(3);
   } finally {
     loader.close();
-    for (const done of release) done();
-    await tick();
+    vi.useRealTimers();
   }
 });
 it('does not let render-only cache reads change eviction ownership', async () => {

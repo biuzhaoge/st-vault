@@ -51,12 +51,16 @@ const queue = new Map(),
   captureTimes = [];
 const originalInfo = console.info;
 const samples = {
+  halfDay: [],
+  halfDayFirstRow: [],
   oneDay: [],
   sevenDays: [],
+  sevenDaysFirstRow: [],
   halfDayPan: [],
   scrollToNewRows: [],
   returnToRows: [],
   requests: 0,
+  responseBytes: 0,
 };
 const stats = (ms) => {
   assert(ms.length);
@@ -285,7 +289,7 @@ try {
       ),
     ]),
   );
-  const { requests, ...views } = samples;
+  const { requests, responseBytes, ...views } = samples;
   const ready = expected.map((id) => {
     assert(committedAt.has(id), 'A recording unit must reference its first fragment');
     return completed.get(id) - committedAt.get(id);
@@ -303,6 +307,7 @@ try {
       queueMs: stats([...queue.values()]),
       firstFragmentToJpegMs: stats(ready),
       requests,
+      responseBytes,
       timelineMs: Object.fromEntries(
         Object.entries(views).map(([key, list]) => [key, stats(list)]),
       ),

@@ -9,6 +9,7 @@ import { pendingDeletionSql } from './deletion-store.js';
 import { storedFavoriteUnitsSql, type PersonalStore } from './personal-store.js';
 import { overlappingSegmentsSql } from './object-queries.js';
 import { readStatusHistory } from './status-history.js';
+import { sampleRanges } from './calendar-window.js';
 
 export const MINUTE = 60000;
 interface MinuteSummary {
@@ -342,21 +343,9 @@ export async function readWorkbenchHistory(
       coverage: await readCoverage(input),
       status: await readStatusHistory(db, subjectId, fromMs, toMs, buckets),
     };
-  let remainingMs = ranges.reduce((sum, span) => sum + span.toMs - span.fromMs, 0);
-  let remainingBuckets = Math.max(buckets, ranges.length);
   const slices: CoverageResponse[] = [],
     status: StatusHistoryBucket[] = [];
-  for (const [index, { fromMs: from, toMs: to }] of ranges.entries()) {
-    const span = to - from;
-    // Carry rounding into the next slice, reserving a cell for each later date.
-    const available = remainingBuckets - (ranges.length - index - 1);
-    const count = Math.min(
-      span,
-      available,
-      Math.max(1, Math.round((remainingBuckets * span) / remainingMs)),
-    );
-    remainingMs -= span;
-    remainingBuckets -= count;
+  for (const { fromMs: from, toMs: to, count } of sampleRanges(ranges, buckets)) {
     slices.push(await readCoverage({ ...input, from, to, buckets: count }));
     status.push(...(await readStatusHistory(db, subjectId, from, to, count)).buckets);
   }

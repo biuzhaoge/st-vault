@@ -360,6 +360,7 @@ const TrackRow = memo(function TrackRow({
             <TimelineRails />
           )}
           <TrackLoading
+            pendingRanges={data?.pendingRanges}
             cached={trackState === 'loading' ? data?.coverage : undefined}
             scale={scale}
           />
@@ -1018,7 +1019,7 @@ export function TrackBoard({
                 rowNumber={rowIndex + 1}
                 data={track?.data}
                 trackState={
-                  track && !track.partial
+                  track && !track.partial && !track.data.pendingRanges?.length
                     ? 'ready'
                     : !visible || scrolling
                       ? 'idle'

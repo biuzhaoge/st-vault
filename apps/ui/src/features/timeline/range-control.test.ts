@@ -181,8 +181,8 @@ it('retains exact full-week aggregation endpoints within the API budget', () => 
   });
 });
 it('uses fixed directory time grids independent of viewport width', () => {
-  expect(directoryBucketCount(DAY_MS)).toBe(144);
-  expect(directoryBucketCount(3 * DAY_MS)).toBe(144);
-  expect(directoryBucketCount(7 * DAY_MS)).toBe(168);
-  expect(directoryBucketCount(DAY_MS / 2)).toBe(72);
+  expect(directoryBucketCount(DAY_MS)).toBe(96);
+  expect(directoryBucketCount(3 * DAY_MS)).toBe(72);
+  expect(directoryBucketCount(7 * DAY_MS)).toBe(84);
+  expect(directoryBucketCount(DAY_MS / 2)).toBe(48);
 });

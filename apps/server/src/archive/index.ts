@@ -49,6 +49,7 @@ import type {
 } from '@st-vault/api-schema';
 import type {
   ArchivePort,
+  DirectoryBatch,
   CommitInput,
   MediaChange,
   MediaObject,
@@ -57,7 +58,11 @@ import type {
 } from '../ports.js';
 import { ARCHIVE_MEDIA_BATCH_LIMIT } from '../ports.js';
 import { removeSubjectLibraryImages } from '../library/images.js';
-import { MAX_SNAPSHOT_SELECTION, MAX_SNAPSHOT_PAGE_SIZE } from '@st-vault/api-schema';
+import {
+  MAX_DIRECTORY_BUCKETS,
+  MAX_SNAPSHOT_SELECTION,
+  MAX_SNAPSHOT_PAGE_SIZE,
+} from '@st-vault/api-schema';
 import {
   archiveWindows,
   EMPTY_DAY_SETTLE_MS,
@@ -1290,6 +1295,40 @@ class Archive implements ArchiveHandle {
       includeProtection,
       signal,
     );
+  }
+  workbenchRows(
+    ids: string[],
+    from: number,
+    to: number,
+    buckets: number,
+    protection: string[],
+    signal?: AbortSignal,
+    validatedRanges?: MediaTimeRange[],
+  ): Promise<DirectoryBatch> {
+    return this.run(async () => {
+      ids.forEach(subjectId);
+      windowRange(from, to, false);
+      if (
+        ids.length < 1 ||
+        ids.length > 24 ||
+        !Number.isSafeInteger(buckets) ||
+        buckets < 1 ||
+        buckets > MAX_DIRECTORY_BUCKETS
+      )
+        failure('INVALID_COVERAGE_WINDOW');
+      const ranges =
+        validatedRanges ??
+        (to - from > WORKBENCH_WINDOW_MS
+          ? await archiveWindows(this, from, to, WORKBENCH_WINDOW_MS, signal)
+          : [{ fromMs: from, toMs: to }]);
+      const protectedIds = protection.filter((id) => ids.includes(id));
+      if (protectedIds.length) await this.unitIndex.wait(signal);
+      return this.db.read<DirectoryBatch>(
+        'workbenchRows',
+        { ids, from, to, buckets, protection: protectedIds, ranges },
+        signal,
+      );
+    });
   }
   workbenchRow(
     id: string,

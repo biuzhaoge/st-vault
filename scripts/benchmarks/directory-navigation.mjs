@@ -34,7 +34,9 @@ export async function directoryNavigation(origin, overview) {
           if (overviewRequest) query.set('overview', '1');
           const response = await fetch(origin + '/api/workbench?' + query, { signal });
           if (!response.ok) throw Error('Workbench ' + response.status);
-          const rows = await response.json();
+          const bytes = await response.arrayBuffer();
+          const rows = JSON.parse(new TextDecoder().decode(bytes));
+          metrics.responseBytes += bytes.byteLength;
           assert.equal(rows.rows.length, ids.length);
           metrics.requests++;
           return rows;
@@ -59,19 +61,23 @@ export async function directoryNavigation(origin, overview) {
           const plan = { visible, fromMs, toMs, buckets, revision: 0 };
           const started = performance.now();
           const done = Promise.withResolvers();
+          let firstRowMeasured = false;
           const timer = setTimeout(
             () => done.reject(Error('Directory view timed out: ' + name)),
-            15000,
+            60000,
           );
           notify = () => {
             const rows = loader.getVisible(visible, fromMs, toMs, buckets);
             if ([...rows.values()].some((row) => row.failed))
               done.reject(Error('Directory row failed'));
-            if (
-              rows.size === visible.length &&
-              [...rows.values()].every((row) => row.data?.coverage.buckets.length)
-            )
-              done.resolve();
+            const ready = [...rows.values()].filter(
+              (row) => row.data?.coverage.buckets.length && !row.data.pendingRanges?.length,
+            );
+            if (!firstRowMeasured && ready.length && metrics[name + 'FirstRow']) {
+              firstRowMeasured = true;
+              metrics[name + 'FirstRow'].push(performance.now() - started);
+            }
+            if (ready.length === visible.length) done.resolve();
           };
           try {
             loader.update(plan);
@@ -84,6 +90,7 @@ export async function directoryNavigation(origin, overview) {
           }
         };
         try {
+          await view('halfDay', subjects.slice(0, 6), base, 0.5);
           await view('oneDay', subjects.slice(0, 6), base, 1);
           await view('sevenDays', subjects.slice(0, 6), base, 7);
           await view('halfDayPan', subjects.slice(0, 6), base + day / 2, 7);

@@ -16,6 +16,7 @@ function slice(row: Row, { fromMs, toMs }: MediaTimeRange): Row {
   const inside = (span: MediaTimeRange) => span.fromMs >= fromMs && span.toMs <= toMs;
   return {
     subjectId: row.subjectId,
+    pendingRanges: clip(row.pendingRanges),
     coverage: {
       ...row.coverage,
       fromMs,
@@ -66,6 +67,7 @@ function join(rows: Row[], fromMs: number, toMs: number): Row {
   };
   return {
     subjectId: first.subjectId,
+    pendingRanges: rows.flatMap((row) => row.pendingRanges ?? []),
     coverage,
     status: { ...first.status, fromMs, toMs, buckets: rows.flatMap((row) => row.status.buckets) },
   };
@@ -102,7 +104,7 @@ export class DirectoryBlocks {
     if (
       span % halfDay ||
       span > 14 * halfDay ||
-      ![600000, 1800000, 3600000].includes(width) ||
+      ![900000, 3600000, 7200000].includes(width) ||
       protectionSubjects(ids).length
     )
       return this.fetch(ids, fromMs, toMs, buckets, signal, true);
@@ -168,8 +170,9 @@ export class DirectoryBlocks {
           row.status.buckets.every(fits);
         for (const block of plans.get(id)!) {
           if (block.fromMs < run.from || block.toMs > run.to) continue;
-          if (reusable) block.row = slice(row, block);
-          else indivisible.set(block, row);
+          const piece = reusable ? slice(row, block) : row;
+          if (reusable && !piece.pendingRanges?.length) block.row = piece;
+          else indivisible.set(block, piece);
         }
       }
     }
