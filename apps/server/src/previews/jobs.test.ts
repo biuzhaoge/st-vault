@@ -1769,10 +1769,12 @@ it.each(['render', 'validation'] as const)(
         { interval: 5 },
       );
       allowed = false;
+      // Pausing admission and returning the current database claim are separate events.
+      await vi.waitFor(() => expect(queue.status()).toMatchObject({ mode: 'paused', active: 1 }));
       release.resolve();
       await vi.waitFor(
         () => {
-          expect(queue.status().mode).toBe('paused');
+          expect(queue.status()).toMatchObject({ mode: 'paused', active: 0 });
         },
         { interval: 5 },
       );
