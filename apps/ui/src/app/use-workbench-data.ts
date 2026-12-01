@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   useDeletionProjections,
   clearDeletionProjections,
+  visibleDeletionJobs,
 } from '../shared/lib/deletion-projection';
 import { ApiError, request } from '../shared/lib/api';
 import { messageFor } from '../shared/lib/errors';
@@ -38,17 +39,7 @@ export function useWorkbenchData(
   const deletionSnapshot = systemError ? null : system?.deletionJobs;
   const observedDeletions = deletionSnapshot ?? serverDeletionJobs;
   const observedAt = deletionSnapshot ? (system?.capturedAtMs ?? 0) : 0;
-  const deletionJobs = [
-    ...observedDeletions,
-    ...deletionProjections
-      .filter((entry) => !entry.unconfirmed)
-      .map((entry) => entry.job)
-      .filter(
-        (job) =>
-          job.updatedAtMs >= observedAt &&
-          !observedDeletions.some((server) => server.id === job.id),
-      ),
-  ];
+  const deletionJobs = visibleDeletionJobs(observedDeletions, observedAt, deletionProjections);
   useEffect(() => {
     if (!authenticated) {
       systemVersion.current++;
@@ -127,8 +118,8 @@ export function useWorkbenchData(
   useSyncRefresh(['subjects'], (signal) => loadSubjects(false, signal), authenticated);
   useSyncRefresh(['keys'], loadKeys, authenticated);
   const trackingDeletion =
-    deletionProjections.length > 0 ||
-    observedDeletions.some((job) =>
+    deletionProjections.some((entry) => entry.pendingAdmission === 'uncertain') ||
+    deletionJobs.some((job) =>
       ['waiting', 'preparing', 'queued', 'running', 'retry'].includes(job.state),
     );
   useSyncRefresh(['system'], loadSystem, authenticated, detailOpen ? 'panel' : '', {

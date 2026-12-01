@@ -8,6 +8,7 @@
 - 选择长录像区间后先加载起点附近两分钟的播放清单，随后分段接续。截图翻页复用索引，收藏与选区继续覆盖整段录像。
 - 合并同一天的录像日期查询，按写入量调整媒体库完整检查点。在集中读取历史录像时，后台截图任务会降低处理频率。
 - 静态封面和头像复用缓存，收起状态面板后减少后台请求。从 0.3.1 升级可沿用现有 data 和 media 挂载。
+- 刚确认删除就打开状态面板时，任务保持可见，收到服务端回执后继续显示实际进度。
 
 ### English
 
@@ -15,6 +16,7 @@
 - Playback of a long selection starts with a two-minute manifest and loads subsequent sections as needed. Screenshot pagination reuses its index. Favorites and selections still cover the full interval.
 - Concurrent requests for the same recording date share one lookup. Full media-library checkpoints adapt to write volume, and background screenshot generation slows down during concurrent archive reads.
 - Static covers and avatars use caching, and closing the status panel reduces background requests. Upgrades from 0.3.1 reuse the existing data and media mounts.
+- Opening the status panel immediately after confirming a deletion keeps the task visible until the server receipt takes over.
 
 ## 0.3.1
 

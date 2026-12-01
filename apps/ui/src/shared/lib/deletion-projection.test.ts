@@ -8,6 +8,7 @@ import {
   projectionRanges,
   protectionSubjects,
   adoptDeletionProjection,
+  visibleDeletionJobs,
   type DeletionProjection,
 } from './deletion-projection';
 import type { SnapshotItem } from '@st-vault/api-schema';
@@ -48,6 +49,15 @@ const entry: DeletionProjection = {
   ranges: [{ fromMs: 0, toMs: 100 }],
   protectedIds: ['liked'],
 };
+it('keeps an in-flight submission visible across a newer inventory and prefers its receipt', () => {
+  const pending: DeletionProjection = { ...entry, pendingAdmission: 'submitting' };
+  expect(visibleDeletionJobs([], 10, [pending])).toEqual([entry.job]);
+  const receipt = { ...entry.job, deletionRevision: 2, updatedAtMs: 9 };
+  expect(visibleDeletionJobs([receipt], 10, [pending])).toEqual([receipt]);
+  expect(visibleDeletionJobs([], 10, [{ ...entry, job: receipt }])).toEqual([]);
+  expect(visibleDeletionJobs([], 8, [{ ...entry, job: receipt }])).toEqual([receipt]);
+  expect(visibleDeletionJobs([], 0, [{ ...entry, pendingAdmission: 'uncertain' }])).toEqual([]);
+});
 it('retires known units immediately while preserving favorite exceptions', () => {
   expect(
     projectionDeletesUnit(entry, {

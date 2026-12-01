@@ -26,6 +26,7 @@ import { useReducedMotion } from '../../design/use-reduced-motion';
 import { SnapshotCommands } from './snapshot-commands';
 import { newCommandId } from '../../shared/lib/command-id';
 import {
+  adoptDeletionProjection,
   beginDeletionProjection,
   failDeletionProjection,
   uncertainDeletionProjection,
@@ -323,9 +324,13 @@ export function SnapshotGrid({
     try {
       const job = await result;
       if (mounted.current) deletionJobs.remember(job);
+      else adoptDeletionProjection(job);
     } catch (cause) {
       if (cause instanceof MutationOutcomeUnknown) {
-        if (!mounted.current) return;
+        if (!mounted.current) {
+          withdrawDeletionProjection(commandId);
+          return;
+        }
         await deletionJobs.verify(
           commandId,
           () => {

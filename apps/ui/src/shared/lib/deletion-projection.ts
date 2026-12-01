@@ -12,7 +12,7 @@ export interface DeletionProjection {
   ranges: MediaTimeRange[];
   protectedIds: string[];
   protectedRanges?: MediaTimeRange[];
-  unconfirmed?: boolean;
+  pendingAdmission?: 'submitting' | 'uncertain';
 }
 let entries: DeletionProjection[] = [];
 const listeners = new Set<() => void>();
@@ -33,6 +33,24 @@ export function useDeletionProjections(): DeletionProjection[] {
 export function clearDeletionProjections(): void {
   publish([]);
 }
+export function visibleDeletionJobs(
+  observed: MediaDeletionJob[],
+  observedAt: number,
+  projections: DeletionProjection[],
+): MediaDeletionJob[] {
+  // Even a newer inventory cannot settle a POST that has yet to reach the server.
+  return [
+    ...observed,
+    ...projections
+      .filter(
+        ({ job, pendingAdmission }) =>
+          pendingAdmission !== 'uncertain' &&
+          (pendingAdmission === 'submitting' || job.updatedAtMs >= observedAt) &&
+          !observed.some((server) => server.id === job.id),
+      )
+      .map(({ job }) => job),
+  ];
+}
 export function beginDeletionProjection(
   id: string,
   subjectId: string,
@@ -45,6 +63,7 @@ export function beginDeletionProjection(
   publish([
     ...entries,
     {
+      pendingAdmission: 'submitting',
       ranges,
       target,
       protectedIds,
@@ -74,7 +93,7 @@ export function adoptDeletionProjection(job: MediaDeletionJob): void {
     ['completed', 'failed', 'retry'].includes(state) ? state : 'active';
   if (
     !previous ||
-    (!previous.unconfirmed &&
+    (!previous.pendingAdmission &&
       lifecycle(previous.job.state) === lifecycle(job.state) &&
       previous.job.error === job.error &&
       previous.job.deletionRevision === job.deletionRevision)
@@ -82,12 +101,16 @@ export function adoptDeletionProjection(job: MediaDeletionJob): void {
     return;
   publish(
     entries.map((entry) =>
-      entry.job.id === job.id ? { ...entry, job, unconfirmed: false } : entry,
+      entry.job.id === job.id ? { ...entry, job, pendingAdmission: undefined } : entry,
     ),
   );
 }
 export function uncertainDeletionProjection(id: string): void {
-  publish(entries.map((entry) => (entry.job.id === id ? { ...entry, unconfirmed: true } : entry)));
+  publish(
+    entries.map((entry) =>
+      entry.job.id === id ? { ...entry, pendingAdmission: 'uncertain' } : entry,
+    ),
+  );
 }
 export function withdrawDeletionProjection(id: string): void {
   publish(entries.filter((entry) => entry.job.id !== id));
@@ -104,7 +127,7 @@ export function pendingProjection(
 ): boolean {
   return (
     entry.job.subjectId === subjectId &&
-    !entry.unconfirmed &&
+    entry.pendingAdmission !== 'uncertain' &&
     entry.job.state !== 'failed' &&
     (entry.job.deletionRevision === undefined || revision < entry.job.deletionRevision)
   );
@@ -154,7 +177,7 @@ export function protectionSubjects(ids: string[]): string[] {
     entries.some(
       (entry) =>
         entry.job.subjectId === id &&
-        !entry.unconfirmed &&
+        entry.pendingAdmission !== 'uncertain' &&
         entry.target.kind === 'range' &&
         entry.target.mode === 'unliked' &&
         entry.job.deletionRevision === undefined &&
