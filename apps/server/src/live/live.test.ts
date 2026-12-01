@@ -126,6 +126,28 @@ it('admits the configured number of sessions for one administrator instead of a 
   expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(4);
   await expect(live.create('owner', 'stripchat:42')).rejects.toMatchObject({ code: 'live_busy' });
 });
+it('lets the owner cancel a pending or just-granted reservation before receiving its response', async () => {
+  const live = fixture().create({ maxSessions: 1, maxOwnerSessions: 1 });
+  const signal = new AbortController().signal;
+  const a = '10000000-0000-4000-8000-000000000001';
+  const b = '10000000-0000-4000-8000-000000000002';
+  try {
+    expect(await live.reserve('A', 'stripchat:42', signal, undefined, a)).toEqual({ sessionId: a });
+    const pending = live.reserve('A', 'stripchat:42', signal, undefined, b);
+    const cancelled = expect(pending).rejects.toMatchObject({ code: 'live_cancelled' });
+    await expect(live.destroy('B', b)).rejects.toThrow();
+    await expect(live.reserve('B', 'stripchat:42', signal, undefined, b)).rejects.toThrow();
+    await live.destroy('A', b);
+    await cancelled;
+    const next = live.reserve('A', 'stripchat:42', signal, undefined, b);
+    await live.destroy('A', a);
+    await live.destroy('A', b);
+    expect(await next).toEqual({ sessionId: b });
+    expect(await live.reserve('B', 'stripchat:42', signal)).toHaveProperty('sessionId');
+  } finally {
+    await live.close();
+  }
+});
 it('queues reservations by eligible owner and opens independent leases only after a grant', async () => {
   const f = fixture();
   const live = f.create({ maxSessions: 2, maxOwnerSessions: 1 });

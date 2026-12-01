@@ -1,4 +1,5 @@
 import { ApiError, request } from '../../shared/lib/api';
+import { newCommandId } from '../../shared/lib/command-id';
 
 // A full server holds just the head request from this page. The remaining viewers
 // must leave HTTP/1.1 connections available for media, logout and releasing a slot.
@@ -39,14 +40,24 @@ export async function reserveLive(
     previous = undefined;
   }
   await enter(signal);
+  const requestedId = newCommandId();
   try {
     const { sessionId } = await request<{ sessionId: string }>(path, {
       method: 'POST',
       operation: 'reservation',
       signal,
-      headers: previous === undefined ? undefined : { 'x-stv-replace-live': previous },
+      headers: {
+        'x-stv-live-reservation': requestedId,
+        ...(previous === undefined ? {} : { 'x-stv-replace-live': previous }),
+      },
     });
     return sessionId;
+  } catch (error) {
+    // The server can grant the lease just as fetch discards its response on abort.
+    await releaseLive(requestedId, signal.aborted).catch((failure: unknown) =>
+      console.warn('Live reservation cancellation failed', failure),
+    );
+    throw error;
   } finally {
     const next = waiting.values().next().value;
     if (next) next();

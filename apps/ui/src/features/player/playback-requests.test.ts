@@ -44,7 +44,10 @@ it('shares a single reservation request across waiting consumers and cancels a q
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
   cancelled.abort();
   await withdrawn;
-  expect(read.mock.calls[0][1]?.headers).toEqual({ 'x-stv-replace-live': 'previous' });
+  expect(read.mock.calls[0][1]?.headers).toEqual({
+    'x-stv-replace-live': 'previous',
+    'x-stv-live-reservation': expect.any(String),
+  });
   grant({ sessionId: 'first' });
   await first;
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
@@ -55,6 +58,15 @@ it('shares a single reservation request across waiting consumers and cancels a q
   ).toEqual([{ 'x-stv-live-reservation': 'first' }, { 'x-stv-live-reservation': 'third' }]);
 });
 
+it('releases the client-known slot when its grant response is lost', async () => {
+  read.mockRejectedValueOnce(new TypeError('response lost'));
+  await expect(openLiveSource(subject, signal)).rejects.toThrow('response lost');
+  const headers = new Headers(read.mock.calls[0][1]?.headers);
+  const id = headers.get('x-stv-live-reservation');
+  expect(id).toMatch(/^[a-f0-9-]{36}$/);
+  expect(read.mock.calls[1][0]).toBe(`/api/live/${id}`);
+  expect(read.mock.calls[1][1]?.method).toBe('DELETE');
+});
 it('releases a replaced lease even when another page consumer is waiting for that slot', async () => {
   let grant!: (value: { sessionId: string }) => void;
   read.mockImplementation((path, init) => {

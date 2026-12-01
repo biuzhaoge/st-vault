@@ -23,6 +23,7 @@ export interface LiveProxy {
     subjectId: string,
     signal: AbortSignal,
     previousSessionId?: string,
+    requestedId?: string,
   ): Promise<{ sessionId: string }>;
   progress?(owner: string, subjectId: string): LiveProgress | null;
   subscribe?(listener: () => void): () => void;
@@ -170,9 +171,10 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
     session.byUrl.clear();
     if (!closed) reservations.released();
   };
-  const allocate = (owner: string, subjectId: string): Session => {
+  const pendingById = new Map<string, { owner: string; controller: AbortController }>();
+  const allocate = (owner: string, subjectId: string, id: string = randomUUID()): Session => {
     const session: Session = {
-      id: randomUUID(),
+      id,
       subjectId,
       owner,
       providerId: 0,
@@ -315,11 +317,19 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
     return value;
   };
   return {
-    reserve: async (owner, subjectId, signal, previousSessionId) => {
+    reserve: async (owner, subjectId, signal, previousSessionId, requestedId = randomUUID()) => {
+      if (pendingById.has(requestedId) || sessions.has(requestedId))
+        throw new LiveError('live_busy');
       prepare(owner, previousSessionId, signal);
-      return await reservations.wait(owner, signal, () => ({
-        sessionId: allocate(owner, subjectId).id,
-      }));
+      const controller = new AbortController();
+      pendingById.set(requestedId, { owner, controller });
+      try {
+        return await reservations.wait(owner, AbortSignal.any([signal, controller.signal]), () => ({
+          sessionId: allocate(owner, subjectId, requestedId).id,
+        }));
+      } finally {
+        pendingById.delete(requestedId);
+      }
     },
     progress: (owner, subjectId) =>
       [...sessions.values()].some(
@@ -459,6 +469,11 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
       );
     },
     destroy: async (owner, id) => {
+      const pending = pendingById.get(id);
+      if (pending?.owner === owner && !sessions.has(id)) {
+        pending.controller.abort();
+        return;
+      }
       const session = owned(owner, id, true);
       remove(session);
       finalProgress.delete(id);

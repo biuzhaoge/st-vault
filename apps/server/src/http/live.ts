@@ -65,7 +65,7 @@ export function registerLive(
       const previous = idSchema.optional().parse(request.headers['x-stv-replace-live']);
       const reservation = idSchema.optional().parse(request.headers['x-stv-live-reservation']);
       const result = reserve
-        ? await live.reserve(owner, id, signal, previous)
+        ? await live.reserve(owner, id, signal, previous, reservation)
         : await live.create(owner, id, signal, previous, reservation);
       if (signal.aborted || reply.raw.destroyed) {
         await live.destroy(owner, result.sessionId).catch(() => undefined);

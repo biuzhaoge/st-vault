@@ -54,7 +54,7 @@ Each broadcaster's `directory` exposes its `group` (ONLINE, OFFLINE, or ARCHIVED
 
 Live sessions belong to an administrator owner. Replay reads enforce session, range and logical-deletion rules. Images are version-cached; a pending screenshot returns 202, not permanent absence.
 
-The player and monitor wall request a slot with `POST /api/subjects/:id/live-reservation`. After receiving `{sessionId}`, they claim it on `POST /api/subjects/:id/live` for the same broadcaster using the `x-stv-live-reservation` header. Cancelling the pending request leaves the queue. An allocated slot can be released with `DELETE /api/live/:id`. Existing clients can also open a stream directly.
+The player and monitor wall request a slot with `POST /api/subjects/:id/live-reservation`. After receiving `{sessionId}`, they claim it on `POST /api/subjects/:id/live` for the same broadcaster using the `x-stv-live-reservation` header. Clients can supply a UUID in the same header when reserving. This lets the owner cancel a queued or newly granted slot even if the grant response was lost. Release the slot with `DELETE /api/live/:id`. Existing clients can also open a stream directly.
 
 The directory passes `overview=1` to `GET /api/workbench` for at most 180 cells per row. A cell can retain durations for multiple states. Focus views omit the option and use the requested resolution up to 720 cells.
 

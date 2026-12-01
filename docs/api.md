@@ -54,7 +54,7 @@
 
 直播会话绑定管理员拥有者，回放读取受会话、范围及逻辑删除约束。图片按版本缓存；截图待生成时返回 202，不应解释为永久缺失。
 
-普通播放器和监控墙先调用 `POST /api/subjects/:id/live-reservation` 等待容量。返回 `{sessionId}` 后，通过 `x-stv-live-reservation` 请求头在同一主播的 `POST /api/subjects/:id/live` 认领名额。客户端退出等待时中止请求，已取得的名额可通过 `DELETE /api/live/:id` 释放。已有客户端也可直接调用开流接口。
+普通播放器和监控墙先调用 `POST /api/subjects/:id/live-reservation` 等待容量。返回 `{sessionId}` 后，通过 `x-stv-live-reservation` 请求头在同一主播的 `POST /api/subjects/:id/live` 认领名额。预约时可用同一请求头提供客户端生成的 UUID。即使预约响应未送达，客户端也可使用该 UUID 取消正在等待或刚刚分配的名额。名额通过 `DELETE /api/live/:id` 释放。已有客户端也可直接调用开流接口。
 
 目录调用 `GET /api/workbench` 时指定 `overview=1`，每行最多返回 180 个采样格，同格内可保留多种状态的时长。聚焦视图省略该参数，沿用请求指定的精度，上限为 720 格。
 
