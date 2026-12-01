@@ -426,7 +426,12 @@ try {
         return `${lane?.dataset.from}:${lane?.dataset.to}:${filters.join()}`;
       };
       const original = signature();
-      const result = (window.__navigationReveal = { order: [], frames: 0, overlap: false });
+      const result = (window.__navigationReveal = {
+        order: [],
+        readyAt: {},
+        frames: 0,
+        overlap: false,
+      });
       const frame = () => {
         if (signature() !== original && root.dataset.scrolling === 'false') {
           const top = root.scrollTop,
@@ -435,10 +440,12 @@ try {
             (row) => row.offsetTop + row.offsetHeight > top && row.offsetTop < bottom,
           );
           const previous = result.order.length;
+          const observedAt = performance.now();
           for (const row of rows) {
             const scene = row.querySelector('.timeline-scene');
             const content = row.querySelector('[data-track-state="ready"] .timeline-content');
             if (!content) continue;
+            result.readyAt[row.dataset.subjectId] ??= observedAt;
             const opacity = Number(getComputedStyle(content).opacity);
             if (opacity > 0 && !result.order.includes(row.dataset.subjectId))
               result.order.push(row.dataset.subjectId);
@@ -462,7 +469,16 @@ try {
     await change();
     await page.waitForFunction(() => window.__navigationReveal.expected, null, { timeout: 6000 });
     const result = await page.evaluate(() => window.__navigationReveal);
-    assert.deepEqual(result.order, result.expected, 'The new viewport reveals from top to bottom');
+    assert.deepEqual([...result.order].sort(), [...result.expected].sort());
+    // A slow upper row may arrive after the loader's bounded ordering window.
+    // Rows available together still have to paint from top to bottom.
+    for (const [index, upper] of result.expected.entries())
+      for (const lower of result.expected.slice(index + 1))
+        if (result.readyAt[upper] <= result.readyAt[lower])
+          assert(
+            result.order.indexOf(upper) < result.order.indexOf(lower),
+            'Ready rows reveal from top to bottom',
+          );
     assert.ok(result.frames > 1, 'Cached viewport rows also reveal over several frames');
     if (expectPan) assert.ok(result.overlap, 'Track reveal overlaps the original horizontal pan');
   };
