@@ -76,6 +76,13 @@ try {
   await page.locator('.track-row .subject-preview').first().click();
   await page.waitForTimeout(450);
   const scroller = page.locator('.track-table-scroll');
+  // Focusing the cover can scroll it clear of the sticky header. Establish the
+  // exact top position that the following reorder is expected to preserve.
+  await scroller.evaluate((node) => node.scrollTo({ top: 0, behavior: 'instant' }));
+  await page.waitForFunction(() => {
+    const node = document.querySelector('.track-table-scroll');
+    return node?.scrollTop === 0 && node.dataset.scrolling === 'false';
+  });
   const first = order.shift();
   order.splice(25, 0, first);
   await refresh();

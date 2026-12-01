@@ -44,10 +44,9 @@ it('shares a single reservation request across waiting consumers and cancels a q
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
   cancelled.abort();
   await withdrawn;
-  expect(read.mock.calls[0][1]?.headers).toEqual({
-    'x-stv-replace-live': 'previous',
-    'x-stv-live-reservation': expect.any(String),
-  });
+  const headers = new Headers(read.mock.calls[0][1]?.headers);
+  expect(headers.get('x-stv-replace-live')).toBe('previous');
+  expect(headers.get('x-stv-live-reservation')).toMatch(/^[a-f0-9-]{36}$/);
   grant({ sessionId: 'first' });
   await first;
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
