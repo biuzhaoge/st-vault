@@ -74,7 +74,8 @@ try {
     return readback;
   };
   const restored = async () => {
-    await cards.first().waitFor();
+    // Screenshot details and directory summaries finish independently after rollback.
+    await Promise.all([cards.first().waitFor(), row.locator('.track-clip').first().waitFor()]);
     assert.equal(await page.locator('.snapshot-cell').count(), original);
     assert((await row.locator('.track-clip').count()) > 0);
   };

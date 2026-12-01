@@ -20,16 +20,33 @@ function append(spans: MediaTimeRange[], fromMs: number, toMs: number) {
   else spans.push({ fromMs, toMs });
 }
 
-function accumulate(
-  span: MediaTimeRange | undefined,
-  fromMs: number,
-  toMs: number,
-): MediaTimeRange {
-  if (span) {
-    span.toMs = toMs;
-    return span;
+function clipTone(
+  target: MediaTimeRange[],
+  spans: MediaTimeRange[] | undefined,
+  first: number,
+  last: number,
+) {
+  if (!spans) {
+    append(target, first, last);
+    return;
   }
-  return { fromMs, toMs };
+  for (const span of spans) {
+    const from = Math.max(first, span.fromMs),
+      to = Math.min(last, span.toMs);
+    if (from < to) append(target, from, to);
+  }
+}
+// Dense color transitions are smaller than the overview can paint. Keep real runs,
+// never bridge the intervening unread tail, and bound the response per display cell.
+function publishTone(target: MediaTimeRange[], spans: MediaTimeRange[]) {
+  const visible =
+    spans.length <= 4
+      ? spans
+      : spans
+          .sort((a, b) => b.toMs - b.fromMs - (a.toMs - a.fromMs))
+          .slice(0, 4)
+          .sort((a, b) => a.fromMs - b.fromMs);
+  for (const span of visible) append(target, span.fromMs, span.toMs);
 }
 
 function displayCells({ ranges, buckets }: Input): MediaTimeRange[] {
@@ -90,9 +107,9 @@ export function buildDirectoryOverview(
           let mediaFromMs = Infinity,
             mediaToMs = -Infinity,
             coveredMs = 0;
-          let seen: MediaTimeRange | undefined,
-            unread: MediaTimeRange | undefined,
-            favorite: MediaTimeRange | undefined;
+          const seen: MediaTimeRange[] = [],
+            unread: MediaTimeRange[] = [],
+            favorite: MediaTimeRange[] = [];
           const durationsMs = { PUBLIC: 0, PRIVATE: 0, OFFLINE: 0, UNKNOWN: to - from };
           for (let edge = from; edge < to;) {
             const hour = Math.floor(edge / HOUR) * HOUR,
@@ -118,9 +135,9 @@ export function buildDirectoryOverview(
                   coveredMs += Math.min(last - first, q.coveredMs);
                   mediaFromMs = Math.min(mediaFromMs, first);
                   mediaToMs = Math.max(mediaToMs, last);
-                  if (q.seen) seen = accumulate(seen, first, last);
-                  if (q.unread) unread = accumulate(unread, first, last);
-                  if (q.favorite) favorite = accumulate(favorite, first, last);
+                  if (q.seen) clipTone(seen, q.seenSpans, first, last);
+                  if (q.unread) clipTone(unread, q.unreadSpans, first, last);
+                  if (q.favorite) clipTone(favorite, q.favoriteSpans, first, last);
                 }
               }
             }
@@ -135,9 +152,9 @@ export function buildDirectoryOverview(
               mediaToMs,
               segmentCount: 1,
             });
-          if (seen) append(seenSpans, seen.fromMs, seen.toMs);
-          if (unread) append(unreadSpans, unread.fromMs, unread.toMs);
-          if (favorite) append(favoriteSpans, favorite.fromMs, favorite.toMs);
+          publishTone(seenSpans, seen);
+          publishTone(unreadSpans, unread);
+          publishTone(favoriteSpans, favorite);
           status.buckets.push({ fromMs: from, toMs: to, durationsMs });
         }
         from = to;

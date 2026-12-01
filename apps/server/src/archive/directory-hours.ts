@@ -18,6 +18,9 @@ export interface DirectoryQuarter {
   seen: boolean;
   unread: boolean;
   favorite: boolean;
+  seenSpans?: MediaTimeRange[];
+  unreadSpans?: MediaTimeRange[];
+  favoriteSpans?: MediaTimeRange[];
   publicMs: number;
   privateMs: number;
   offlineMs: number;
@@ -27,7 +30,18 @@ export interface DirectoryHour extends HourKey {
 }
 // PostgreSQL returns JSONB via text. Positional tuples avoid serializing nine
 // field names per quarter; a known-empty hour occupies a single empty array.
-type StoredQuarter = [number, number | null, number | null, number, number, number, number, number];
+type MarkOffsets = [number[] | null, number[] | null, number[] | null];
+type StoredQuarter = [
+  number,
+  number | null,
+  number | null,
+  number,
+  number,
+  number,
+  number,
+  number,
+  MarkOffsets?,
+];
 const emptyQuarter: DirectoryQuarter = {
   fromMs: null,
   toMs: null,
@@ -39,9 +53,42 @@ const emptyQuarter: DirectoryQuarter = {
   privateMs: 0,
   offlineMs: 0,
 };
+function expand(offsets: number[], origin: number): MediaTimeRange[] {
+  const spans: MediaTimeRange[] = [];
+  for (let i = 0; i < offsets.length; i += 2)
+    spans.push({ fromMs: origin + offsets[i], toMs: origin + offsets[i + 1] });
+  return spans;
+}
+// The database has already selected at most four real runs per class/quarter.
+// Omit offsets for a uniform mark; partial marks store only relative endpoints.
+function markOffsets(spans: MediaTimeRange[] | undefined, lo: number, hi: number): number[] {
+  if (!spans) return [];
+  let first = 0,
+    last = spans.length;
+  while (first < last) {
+    const mid = (first + last) >>> 1;
+    if (spans[mid].toMs <= lo) first = mid + 1;
+    else last = mid;
+  }
+  const out: number[] = [];
+  for (let i = first; i < spans.length && spans[i].fromMs < hi; i++) {
+    out.push(Math.max(lo, spans[i].fromMs) - lo, Math.min(hi, spans[i].toMs) - lo);
+  }
+  return out;
+}
 function unpack(cells: StoredQuarter[]): DirectoryQuarter[] {
   const result = Array<DirectoryQuarter>(4).fill(emptyQuarter);
-  for (const [index, fromMs, toMs, coveredMs, flags, publicMs, privateMs, offlineMs] of cells)
+  for (const [
+    index,
+    fromMs,
+    toMs,
+    coveredMs,
+    flags,
+    publicMs,
+    privateMs,
+    offlineMs,
+    marks,
+  ] of cells)
     result[index] = {
       fromMs,
       toMs,
@@ -49,6 +96,9 @@ function unpack(cells: StoredQuarter[]): DirectoryQuarter[] {
       seen: !!(flags & 1),
       unread: !!(flags & 2),
       favorite: !!(flags & 4),
+      ...(marks?.[0] && fromMs !== null ? { seenSpans: expand(marks[0], fromMs) } : {}),
+      ...(marks?.[1] && fromMs !== null ? { unreadSpans: expand(marks[1], fromMs) } : {}),
+      ...(marks?.[2] && fromMs !== null ? { favoriteSpans: expand(marks[2], fromMs) } : {}),
       publicMs,
       privateMs,
       offlineMs,
@@ -79,7 +129,7 @@ export async function readDirectoryHours(
     CROSS JOIN LATERAL generate_series(r."fromMs"/3600000*3600000,(r."toMs"-1)/3600000*3600000,3600000) x(hour)
   ) SELECT d.subject,d.hour,d.cells FROM jsonb_array_elements_text(?::jsonb) s(id)
     CROSS JOIN windows JOIN directory_hours d ON d.subject=s.id AND d.hour=windows.hour
-    WHERE d.ready=2 ORDER BY d.subject,d.hour`,
+    WHERE d.ready=3 ORDER BY d.subject,d.hour`,
     )
     .all<HourKey & { cells: StoredQuarter[] }>(JSON.stringify(ranges), JSON.stringify(ids));
   const hours = stored.map(({ subject, hour, cells }) => ({ subject, hour, cells: unpack(cells) }));
@@ -184,7 +234,7 @@ export class DirectoryHours {
         .prepare(
           `INSERT INTO directory_hours AS d(subject,hour,ready)
         SELECT s.id,h,1 FROM subjects s CROSS JOIN generate_series(?::bigint,?::bigint-1,3600000) h WHERE s.id=?
-        ON CONFLICT(subject,hour) DO UPDATE SET ready=1 WHERE d.ready<>2 RETURNING hour`,
+        ON CONFLICT(subject,hour) DO UPDATE SET ready=1 WHERE d.ready<>3 RETURNING hour`,
         )
         .all<{ hour: number }>(from, to, subject);
     });
@@ -193,10 +243,14 @@ export class DirectoryHours {
       async () => {
         if (!(await db.prepare('SELECT 1 FROM subjects WHERE id=?').get(subject))) return [];
         const n = ((to - from) / HOUR) * 4;
-        const cov = await this.coverage({ id: subject, from, to, buckets: n });
+        const cov = await this.coverage({
+          id: subject,
+          from,
+          to,
+          buckets: n,
+          directoryMarks: true,
+        });
         const status = await readStatusHistory(db, subject, from, to, n, to);
-        const hits = (spans: MediaTimeRange[] | undefined, lo: number, hi: number) =>
-          spans?.some((s) => s.fromMs < hi && s.toMs > lo) ?? false;
         return claimed.map(({ hour }) => {
           const offset = ((hour - from) / HOUR) * 4;
           const cells: StoredQuarter[] = [];
@@ -206,12 +260,22 @@ export class DirectoryHours {
               hi = b.mediaToMs ?? b.toMs;
             const occupied = b.coveredMs > 0;
             if (!occupied && !times.PUBLIC && !times.PRIVATE && !times.OFFLINE) return;
-            const flags = occupied
-              ? Number(hits(cov.seenSpans, lo, hi)) +
-                2 * Number(!cov.unreadSpans || hits(cov.unreadSpans, lo, hi)) +
-                4 * Number(hits(cov.favoriteSpans, lo, hi))
-              : 0;
-            cells.push([
+            const partial: MarkOffsets = [null, null, null];
+            let flags = 0;
+            if (occupied) {
+              const classes = [cov.seenSpans, cov.unreadSpans, cov.favoriteSpans];
+              for (let k = 0; k < classes.length; k++) {
+                const offsets = markOffsets(classes[k], lo, hi);
+                if (!offsets.length && !(k === 1 && !cov.unreadSpans)) continue;
+                flags |= 1 << k;
+                if (
+                  offsets.length &&
+                  !(offsets.length === 2 && offsets[0] === 0 && offsets[1] === hi - lo)
+                )
+                  partial[k] = offsets;
+              }
+            }
+            const packed: StoredQuarter = [
               i,
               b.mediaFromMs ?? null,
               b.mediaToMs ?? null,
@@ -220,7 +284,9 @@ export class DirectoryHours {
               times.PUBLIC,
               times.PRIVATE,
               times.OFFLINE,
-            ]);
+            ];
+            if (partial.some(Boolean)) packed.push(partial);
+            cells.push(packed);
           });
           return { hour, cells };
         });
@@ -230,7 +296,7 @@ export class DirectoryHours {
     if (rows.length)
       await db
         .prepare(
-          `UPDATE directory_hours d SET ready=2,cells=r.cells
+          `UPDATE directory_hours d SET ready=3,cells=r.cells
       FROM jsonb_to_recordset(?::jsonb) r(hour bigint,cells jsonb)
       WHERE d.subject=? AND d.hour=r.hour AND d.ready=1`,
         )

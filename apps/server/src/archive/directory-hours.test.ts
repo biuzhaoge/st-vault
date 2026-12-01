@@ -81,7 +81,12 @@ it('refreshes pending likes, viewed ranges and accepted deletions before physica
       coveredMs: 50,
     });
     await db.exec("INSERT INTO unit_seen_ranges VALUES('u','s',100,75)");
-    expect(await cell()).toMatchObject({ unread: true, seen: true });
+    expect(await cell()).toMatchObject({
+      unread: true,
+      seen: true,
+      seenSpans: [{ fromMs: 50, toMs: 75 }],
+      unreadSpans: [{ fromMs: 75, toMs: 100 }],
+    });
     await db.exec(`INSERT INTO media_selections(id,subject,from_ms,to_ms,mode,cutoff,personal,deletion,created)
       VALUES('sel','s',50,100,'all',0,0,0,0);
       INSERT INTO selection_units VALUES('sel','u');
@@ -176,6 +181,45 @@ it('keeps the original portable table set and removes the derived tables with th
     await db.exec(`DROP SCHEMA "${db.schema}" CASCADE`);
     expect(await derived()).toHaveLength(0);
   } finally {
+    await db.close();
+  }
+});
+
+it('keeps bounded, disjoint marks across interleaved units and rebuilds old boolean-only hours', async () => {
+  const db = await openTestDatabase();
+  const store = new DirectoryHours(
+    db,
+    createCoverageReader(db, new PersonalStore(db), () => Promise.resolve('test')),
+  );
+  const read = () => readDirectoryHours(db, ['s'], [{ fromMs: 0, toMs: 3600000 }]);
+  try {
+    await initializeCatalogSchema(db, 0);
+    await store.initialize();
+    await db.exec(`INSERT INTO subjects(id,provider_id,handle) VALUES('s',1,'dense');
+      INSERT INTO recording_units(id,subject,start,"end",sample,last_start,created_revision)
+        SELECT 'u'||i,'s',i*10,(i+1)*10,i*10,i*10,i FROM generate_series(0,15) i;
+      INSERT INTO segments(id,subject,epoch,sequence,media,start,"end",json)
+        SELECT id,subject,'e',id,'m',start,"end",'{}' FROM recording_units;
+      INSERT INTO unit_segments SELECT id,id FROM recording_units;
+      INSERT INTO unit_seen_ranges SELECT id,subject,1000,start+5 FROM recording_units;
+      INSERT INTO unit_favorites SELECT id,0 FROM recording_units WHERE start%20=0;
+      INSERT INTO coverage_minutes VALUES('s',0,'[[0,160]]','[0]','[160]',1,160,1,1);
+      UPDATE directory_hours SET ready=2,cells='[[0,0,160,160,7,0,0,0]]'::jsonb WHERE subject='s';`);
+    await store.close();
+    await store.initialize();
+    expect((await read()).pending).toEqual([{ subject: 's', hour: 0 }]);
+    await store.buildRequested();
+    const cell = (await read()).hours[0].cells[0];
+    const ranges = (step: number, offset: number, length: number) =>
+      Array.from({ length: 4 }, (_, i) => ({
+        fromMs: i * step + offset,
+        toMs: i * step + offset + length,
+      }));
+    expect(cell.seenSpans).toEqual(ranges(10, 0, 5));
+    expect(cell.unreadSpans).toEqual(ranges(10, 5, 5));
+    expect(cell.favoriteSpans).toEqual(ranges(20, 0, 10));
+  } finally {
+    await store.close();
     await db.close();
   }
 });

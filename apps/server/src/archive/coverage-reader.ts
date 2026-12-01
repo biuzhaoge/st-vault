@@ -259,12 +259,14 @@ export function createCoverageReader(
     to,
     buckets,
     includeProtection,
+    directoryMarks,
   }: {
     id: string;
     from: number;
     to: number;
     buckets: number;
     includeProtection?: boolean;
+    directoryMarks?: boolean;
   }): Promise<CoverageResponse> => {
     // These are negative proofs in this row's MVCC snapshot. A pending like can
     // supply the first favorite before the materializer has written unit_favorites.
@@ -303,11 +305,11 @@ export function createCoverageReader(
     const occupied = result.buckets.some((bucket) => bucket.coveredMs > 0);
     const viewing =
       occupied && state.seen
-        ? await personalStore.seenCoverage(id, from, to, buckets)
+        ? await personalStore.seenCoverage(id, from, to, buckets, directoryMarks)
         : { seenSpans: [] };
     const favorites =
       occupied && state.favorites
-        ? await personalStore.favoriteCoverage(id, from, to, buckets)
+        ? await personalStore.favoriteCoverage(id, from, to, buckets, directoryMarks)
         : [];
     return {
       ...result,

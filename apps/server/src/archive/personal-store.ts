@@ -93,6 +93,7 @@ export class PersonalStore {
     from: number,
     to: number,
     count: number,
+    directoryMarks = false,
   ): Promise<{ seenSpans: MediaTimeRange[]; unreadSpans?: MediaTimeRange[] }> {
     // Bound both masks by the viewport. An unread envelope only starts at a
     // unit's unviewed suffix, never at a bucket edge or between two seen units.
@@ -117,11 +118,30 @@ export class PersonalStore {
         GREATEST(u.start,b.lo+bucket*(b.hi-b.lo)/b.n) AS lo,
         LEAST(u."end",b.lo+(bucket+1)*(b.hi-b.lo)/b.n) AS hi
       FROM units u CROSS JOIN bounds b CROSS JOIN LATERAL generate_series(u.first,u.last) bucket
-    ) SELECT MIN(lo) FILTER (WHERE seen_to>lo) AS "fromMs",
+    ) ${
+      directoryMarks
+        ? `, masks AS (
+      SELECT bucket,range_agg(numrange(lo::numeric,hi::numeric,'[)')) AS occupied,
+        COALESCE(range_agg(numrange(lo::numeric,LEAST(seen_to,hi)::numeric,'[)'))
+          FILTER (WHERE seen_to>lo),'{}'::nummultirange) AS seen
+      FROM occupied WHERE hi>lo GROUP BY bucket
+    ), spans AS (
+      SELECT bucket,true AS seen,unnest(seen) AS span FROM masks
+      UNION ALL SELECT bucket,false,unnest(occupied-seen) FROM masks
+    ), ranked AS (
+      SELECT *,row_number() OVER(PARTITION BY bucket,seen
+        ORDER BY upper(span)-lower(span) DESC,lower(span)) AS rank FROM spans
+    ) SELECT CASE WHEN seen THEN lower(span)::float8 END AS "fromMs",
+      CASE WHEN seen THEN upper(span)::float8 END AS "toMs",
+      CASE WHEN NOT seen THEN lower(span)::float8 END AS "unreadFromMs",
+      CASE WHEN NOT seen THEN upper(span)::float8 END AS "unreadToMs"
+      FROM ranked WHERE rank<=4 ORDER BY lower(span)`
+        : `SELECT MIN(lo) FILTER (WHERE seen_to>lo) AS "fromMs",
       MAX(LEAST(seen_to,hi)) FILTER (WHERE seen_to>lo) AS "toMs",
       MIN(GREATEST(lo,seen_to)) FILTER (WHERE seen_to<hi) AS "unreadFromMs",
       MAX(hi) FILTER (WHERE seen_to<hi) AS "unreadToMs"
-      FROM occupied GROUP BY bucket ORDER BY bucket`,
+      FROM occupied GROUP BY bucket ORDER BY bucket`
+    }`,
       )
       .all<{
         fromMs: number | null;
@@ -143,6 +163,7 @@ export class PersonalStore {
     from: number,
     to: number,
     buckets: number,
+    directoryMarks = false,
   ): Promise<MediaTimeRange[]> {
     // Start with favorite candidates. The effective fact also accounts for
     // accepted unlikes whose removal has not reached the physical table.
@@ -164,14 +185,28 @@ export class PersonalStore {
           FROM liked l JOIN unit_segments m ON m.unit=l.unit
           JOIN visible_segments s ON s.id=m.segment
           WHERE s.deleted=0 AND s.start<? AND s."end">? AND s."end">s.start
+        ) ${
+          directoryMarks
+            ? `, bounds AS (
+          SELECT ?::numeric AS origin,?::numeric AS width
+        ), pieces AS (
+          SELECT cell,GREATEST(lower(span),origin+cell*width) AS lo,
+            LEAST(upper(span),origin+(cell+1)*width) AS hi
+          FROM merged CROSS JOIN bounds CROSS JOIN LATERAL
+            generate_series(floor((lower(span)-origin)/width)::int,
+              ceil((upper(span)-origin)/width)::int-1) cell
         ), ranked AS (
+          SELECT lo,hi,row_number() OVER(PARTITION BY cell ORDER BY hi-lo DESC,lo) AS rank FROM pieces
+        ) SELECT lo::float8 AS "fromMs",hi::float8 AS "toMs" FROM ranked WHERE rank<=4 ORDER BY lo`
+            : `, ranked AS (
           SELECT span,row_number() OVER(ORDER BY span) AS ordinal,count(*) OVER() AS total FROM merged
         )
         SELECT MIN(lower(span))::float8 AS "fromMs",MAX(upper(span))::float8 AS "toMs"
         FROM ranked
         GROUP BY CASE WHEN total<=?::integer THEN ordinal
           ELSE FLOOR((lower(span)-?::numeric)*?::integer/?::numeric) END
-        ORDER BY "fromMs"`,
+        ORDER BY "fromMs"`
+        }`,
       )
       .all<MediaTimeRange>(
         ...favoriteCoverageWindow(subjectId, from, to),
@@ -180,10 +215,7 @@ export class PersonalStore {
         to,
         to,
         from,
-        buckets,
-        from,
-        buckets,
-        to - from,
+        ...(directoryMarks ? [from, (to - from) / buckets] : [buckets, from, buckets, to - from]),
       );
   }
   async read(subjectId: string, fromMs: number, toMs: number): Promise<PersonalTimeline> {

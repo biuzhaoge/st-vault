@@ -59,6 +59,54 @@ describe('bounded directory display', () => {
       UNKNOWN: hour - quarter,
     });
   });
+  it('preserves distinct tint edges within a quarter and across mixed quarters of one coarse cell', () => {
+    const summary = fixture();
+    const cells = [0, 1, 2, 3].map((i) => {
+      const start = i * quarter;
+      return {
+        ...empty,
+        fromMs: start,
+        toMs: start + 90,
+        coveredMs: 90,
+        seen: true,
+        unread: true,
+        favorite: i === 0,
+        seenSpans: [range(start, start + 60)],
+        unreadSpans: [range(start + 60, start + 90)],
+        favoriteSpans: i === 0 ? [range(start + 10, start + 11)] : [],
+      };
+    });
+    const view = buildDirectoryOverview(
+      { ...input, from: 20, to: hour, ranges: [range(20, hour)] },
+      { ...summary, hours: [{ subject: id, hour: 0, cells }] },
+    ).rows[0].coverage;
+    expect(view.seenSpans).toEqual([range(20, 60), ...cells.slice(1).flatMap((c) => c.seenSpans)]);
+    expect(view.unreadSpans).toEqual(cells.flatMap((c) => c.unreadSpans));
+    expect(view.favoriteSpans).toBeUndefined();
+  });
+  it('bounds published transitions without extending either tone across omitted runs', () => {
+    const summary = fixture(),
+      seenSpans = Array.from({ length: 8 }, (_, i) => range(i * 10, i * 10 + 4)),
+      unreadSpans = seenSpans.map((s) => range(s.toMs, s.toMs + 6));
+    const cell = {
+      ...empty,
+      fromMs: 0,
+      toMs: 80,
+      coveredMs: 80,
+      seen: true,
+      unread: true,
+      seenSpans,
+      unreadSpans,
+    };
+    const cov = buildDirectoryOverview(input, {
+      ...summary,
+      hours: [{ subject: id, hour: 0, cells: [cell, empty, empty, empty] }],
+    }).rows[0].coverage;
+    expect(cov.seenSpans).toHaveLength(4);
+    expect(cov.unreadSpans).toHaveLength(4);
+    for (const s of cov.seenSpans!) expect(seenSpans).toContainEqual(s);
+    for (const s of cov.unreadSpans!) expect(unreadSpans).toContainEqual(s);
+  });
   it('does not paint folded dates or future live status', () => {
     const summary = fixture();
     summary.pending = [];

@@ -83,6 +83,7 @@ export async function initializeDirectoryHourSchema(db: SqlDatabase): Promise<vo
     await db.exec(`CREATE OR REPLACE TRIGGER directory_changes AFTER ${event} ON ${table}
       FOR EACH ROW EXECUTE FUNCTION directory_changed()`);
   }
-  // A process can exit between the short claim and publish transactions.
-  await db.exec('UPDATE directory_hours SET ready=0 WHERE ready=1');
+  // 1 is an interrupted claim; 2 was the boolean-only projection. Both
+  // must be rebuilt before the directory presents the precise personal marks.
+  await db.exec('UPDATE directory_hours SET ready=0 WHERE ready IN (1,2)');
 }
