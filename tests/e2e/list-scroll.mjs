@@ -36,11 +36,21 @@ try {
     await timelineGate;
     const query = new URL(route.request().url()).searchParams;
     const ids = query.get('ids')?.split(',') ?? [];
-    if (firstTrackGate && ids.includes(firstTrackGate.id)) await firstTrackGate.ready;
+    if (firstTrackGate && ids.length === 1 && ids[0] === firstTrackGate.id)
+      await firstTrackGate.ready;
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
     const packet = await response.json();
-    for (const { coverage, status } of packet.rows) {
+    for (const row of packet.rows) {
+      const { coverage, status } = row;
+      // This fixture owns all generated coverage and its readiness in the same packet.
+      if (ids.length > 1 && row.subjectId === firstTrackGate?.id) {
+        row.pendingRanges = [{ fromMs: coverage.fromMs, toMs: coverage.toMs }];
+        coverage.buckets = [];
+        status.buckets = [];
+        continue;
+      }
+      row.pendingRanges = [];
       const count = Number(query.get('buckets'));
       const step = (coverage.toMs - coverage.fromMs) / count;
       coverage.buckets = Array.from({ length: count }, (_, index) => ({
@@ -292,7 +302,7 @@ try {
     (ids) =>
       ids.every((id) => {
         const content = document.querySelector(
-          `.track-row[data-subject-id="${id}"] .timeline-content`,
+          `.track-row[data-subject-id="${id}"] [data-track-state="ready"] .timeline-content`,
         );
         return content && Number(getComputedStyle(content).opacity) === 1;
       }),
@@ -374,18 +384,20 @@ try {
     return (
       url.pathname === '/api/workbench' &&
       response.ok() &&
-      !ids.includes(rowId) &&
-      ids.some((id) => visibleIds.includes(id))
+      ids.some((id) => id !== rowId && visibleIds.includes(id))
     );
   });
   releaseTimeline();
-  const lowerIds = new URL((await lowerResponse).url()).searchParams.get('ids').split(',');
+  const lowerIds = new URL((await lowerResponse).url()).searchParams
+    .get('ids')
+    .split(',')
+    .filter((id) => id !== rowId);
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
   assert.equal(await lane.getAttribute('data-track-state'), 'loading');
   await observeReveal(false);
-  // Hold the first response beyond the ordering grace. A completed lower row
+  // Hold the first row cold in the batched viewport response. A completed lower row
   // must become usable while the first row continues showing its loading sweep.
   await scroller
     .locator(`[data-subject-id="${lowerIds[0]}"] .track-lane[data-track-state="ready"]`)

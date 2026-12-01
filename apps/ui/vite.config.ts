@@ -1,8 +1,14 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import manifest from './package.json';
 
 export default defineConfig({
   plugins: [react()],
+  define: {
+    'import.meta.env.STV_VERSION': JSON.stringify(
+      process.env.STV_BUILD_VERSION || manifest.version,
+    ),
+  },
   server: {
     host: '127.0.0.1',
     port: 5174,

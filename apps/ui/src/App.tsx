@@ -271,6 +271,7 @@ export default function App(): JSX.Element {
             )
           }
         />
+        <span className="version-watermark">v{import.meta.env.STV_VERSION}</span>
       </header>
       <WorkbenchSurface
         workspace={workspace}

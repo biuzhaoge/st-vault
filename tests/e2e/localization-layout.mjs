@@ -319,6 +319,12 @@ try {
       const headerIssue = await page.locator('.topbar').evaluate((node) => {
         const bar = node.getBoundingClientRect(),
           tools = node.querySelector('.header-tools').getBoundingClientRect();
+        const mark = node.querySelector('.version-watermark');
+        if (!mark || !/^v\d+\.\d+\.\d+$/.test(mark.textContent))
+          return 'release version watermark missing';
+        const bounds = mark.getBoundingClientRect();
+        if (bounds.left < tools.right || bounds.right > bar.right || bar.right - bounds.right > 24)
+          return 'version watermark is misplaced';
         return tools.right > bar.right + 1 || tools.bottom > bar.bottom + 1
           ? 'header controls outside the title bar'
           : null;

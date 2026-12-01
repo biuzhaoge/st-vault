@@ -4,12 +4,14 @@
 
 ### 中文
 
+- 标题栏右上角常显当前构建版本，工作台与监控墙共用。
 - 列表时间线按可见主播批量读取小时摘要。七天视图每行显示 84 格，短录像仍有标记。播放选区、截图和删除沿用精确时间。
 - 升级后继续使用原有 data 和 media。旧库首次打开某段历史时会补建摘要，已经就绪的时段可先显示。
 
 ### English
 
 - The directory reads hourly summaries for visible subjects in batches. Seven-day rows use 84 cells and retain brief recordings. Playback selections, screenshots and deletion use precise timestamps.
+- The workbench and monitor wall show the build version in the upper-right corner of the title bar.
 - Existing data and media mounts carry forward. Opening historical intervals for the first time builds missing summaries and displays ready intervals as they arrive.
 
 ## 0.3.3

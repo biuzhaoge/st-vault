@@ -65,12 +65,42 @@ try {
 
   const visible = await page.locator('.track-row').first().getAttribute('data-subject-id');
   assert(visible, 'the fixture must have a visible public subject');
-  const readRow = responseFor('/api/workbench');
+  const renewalResponses = [];
+  const trackRenewal = (response) => {
+    if (path(response.url()) === '/api/workbench') renewalResponses.push(response);
+  };
+  page.on('response', trackRenewal);
+  const ready = page.waitForResponse(async (response) => {
+    if (path(response.url()) !== '/api/workbench' || !response.ok()) return false;
+    const { rows } = await response.json();
+    return rows.length === 1 && rows[0].subjectId === visible && !rows[0].pendingRanges?.length;
+  });
   await fixture.renewPublicObservation(visible);
-  const row = await readRow;
-  assert.equal(new URL(row.url()).searchParams.get('ids'), visible);
+  await ready;
   await page.waitForTimeout(400);
-  assert.deepEqual(batches, [[visible]], 'a visible renewal refreshes exactly its own row');
+  page.off('response', trackRenewal);
+  assert.deepEqual(
+    batches,
+    renewalResponses.map(() => [visible]),
+    'a renewal only requests its visible subject',
+  );
+  const states = await Promise.all(
+    renewalResponses.map(async (response) => {
+      assert.equal(response.status(), 200);
+      const { rows } = await response.json();
+      assert.deepEqual(
+        rows.map((row) => row.subjectId),
+        [visible],
+      );
+      return !!rows[0].pendingRanges?.length;
+    }),
+  );
+  // A renewal dirties its materialized hour. Every extra read must follow a cold response.
+  assert.deepEqual(
+    states,
+    states.map((_, i) => i < states.length - 1),
+    'stop after the first ready response',
+  );
 
   const missingInventory = async (route) => {
     const response = await route.fetch();
