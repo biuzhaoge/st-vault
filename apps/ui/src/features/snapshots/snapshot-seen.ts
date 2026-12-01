@@ -1,4 +1,5 @@
 import { request, ApiError } from '../../shared/lib/api';
+import { notifySubjectChange } from '../../shared/lib/sync';
 import type { UnitSeenEvidence } from '@st-vault/api-schema';
 
 /** Image completion is evidence; prefetching and playback are not. Batch evidence
@@ -14,7 +15,7 @@ export class SnapshotSeen {
       subjectId: string,
       evidence: UnitSeenEvidence[],
     ) => Promise<{ changed: number }>,
-    private readonly changed: () => void,
+    private readonly changed: (subjectId: string) => void,
   ) {}
   loaded(subjectId: string, unitId: string, toMs: number): void {
     if ((this.acknowledged.get(`${subjectId}:${unitId}`) ?? -1) >= toMs) return;
@@ -49,7 +50,7 @@ export class SnapshotSeen {
         this.acknowledged.delete(this.acknowledged.keys().next().value!);
       if (!pending.size) this.pending.delete(subjectId);
       this.failures = 0;
-      if (result.changed) this.changed();
+      if (result.changed) this.changed(subjectId);
     } catch (error) {
       if (
         error instanceof ApiError &&
@@ -79,7 +80,7 @@ export const snapshotSeen = new SnapshotSeen(
       body: JSON.stringify({ evidence }),
       keepalive: true,
     }),
-  () => window.dispatchEvent(new CustomEvent('stv-sync', { detail: ['seen'] })),
+  (id) => notifySubjectChange(id, ['seen']),
 );
 if (typeof window !== 'undefined')
   window.addEventListener('pagehide', () => {

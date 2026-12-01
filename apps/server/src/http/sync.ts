@@ -5,7 +5,7 @@ import type { SyncClock } from '../runtime/sync-clock.js';
 type FingerprintedTopic = Exclude<SyncTopic, 'seen'>;
 const fingerprintedTopics = syncTopics.filter((topic) => topic !== 'seen');
 export type SyncSnapshot = Record<FingerprintedTopic, string> &
-  Pick<SyncChange, 'timelineSubjectIds' | 'timelineWindow' | 'calendarChanged'>;
+  Pick<SyncChange, 'timelineSubjectIds' | 'timelineWindow' | 'timelineRanges' | 'calendarChanged'>;
 interface Client {
   owner: string;
   response: ServerResponse;
@@ -89,7 +89,7 @@ export function createSyncHub(options: {
       const timelineSubjectIds =
         options.clock && topics.includes('timeline') ? values.timelineSubjectIds : undefined;
       const notification = topics.length
-        ? `event: change\ndata: ${JSON.stringify({ topics, timelineSubjectIds, ...(timelineSubjectIds ? { timelineWindow: values.timelineWindow, calendarChanged: values.calendarChanged } : {}), atMs: now() })}\n\n`
+        ? `event: change\ndata: ${JSON.stringify({ topics, timelineSubjectIds, ...(timelineSubjectIds ? { timelineWindow: values.timelineWindow, timelineRanges: values.timelineRanges, calendarChanged: values.calendarChanged } : {}), atMs: now() })}\n\n`
         : null;
       for (const client of clients) {
         if (!client.ready) {

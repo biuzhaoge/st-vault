@@ -656,3 +656,70 @@ it('backs off when cold work stalls and checks sooner after progress', async () 
     vi.useRealTimers();
   }
 });
+
+it('reuses published pixels through cold refreshes and retries until authoritative empty data arrives', async () => {
+  vi.useFakeTimers();
+  const old = row('a');
+  old.coverage.buckets = [
+    { fromMs: 0, toMs: 1000, mediaFromMs: 20, mediaToMs: 24, coveredMs: 4, segmentCount: 1 },
+  ];
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce([{ subjectId: 'a', data: old }])
+    .mockResolvedValueOnce([
+      { subjectId: 'a', data: { ...row('a'), pendingRanges: [{ fromMs: 0, toMs: 1000 }] } },
+    ])
+    .mockResolvedValueOnce([{ subjectId: 'a', data: row('a') }]);
+  const loader = new TrackLoader(fetch, vi.fn());
+  try {
+    loader.update(plan(['a']));
+    await tick();
+    loader.invalidate(['a']);
+    await tick();
+    expect(loader.get('a', 0, 1000)).toBe(old);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(loader.get('a', 0, 1000)?.coverage.buckets).toEqual([]);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally {
+    loader.close();
+    vi.useRealTimers();
+  }
+});
+it('renders a stale published empty tile immediately and retries it without lighting the row', async () => {
+  vi.useFakeTimers();
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce([
+      { subjectId: 'a', data: { ...row('a'), refreshRanges: [{ fromMs: 0, toMs: 1000 }] } },
+    ])
+    .mockResolvedValueOnce([{ subjectId: 'a', data: row('a') }]);
+  const loader = new TrackLoader(fetch, vi.fn());
+  try {
+    loader.update(plan(['a']));
+    await tick();
+    expect(loader.getVisible(['a'], 0, 1000, 60).get('a')?.data?.pendingRanges).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    loader.close();
+    vi.useRealTimers();
+  }
+});
+it('immediately stitches previously displayed windows before loading an expanded viewport', async () => {
+  const fetch = vi.fn((ids: string[], p: TrackPlan) =>
+    Promise.resolve(ids.map((id) => ({ subjectId: id, data: row(id, p.fromMs, p.toMs) }))),
+  );
+  const loader = new TrackLoader(fetch, vi.fn());
+  try {
+    loader.update(plan(['a'], 0, 1000));
+    await tick();
+    loader.update(plan(['a'], 2000, 3000));
+    await tick();
+    const data = loader.get('a', 0, 3000);
+    expect(data?.coverage).toMatchObject({ fromMs: 0, toMs: 3000 });
+    expect(data?.pendingRanges).toEqual([{ fromMs: 1000, toMs: 2000 }]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    loader.close();
+  }
+});

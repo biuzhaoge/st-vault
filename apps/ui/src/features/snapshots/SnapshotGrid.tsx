@@ -1,3 +1,4 @@
+import { notifySubjectChange } from '../../shared/lib/sync';
 import { tr } from '../../shared/lib/i18n';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -255,10 +256,9 @@ export function SnapshotGrid({
     else if (grid.current) pageMotion.current!.update(grid.current, scope, page);
   });
   useEffect(() => () => pageMotion.current!.clear(), []);
-  const changed = () =>
-    window.dispatchEvent(
-      new CustomEvent('stv-sync', { detail: ['personal', 'timeline', 'subjects'] }),
-    );
+  const changed = (window?: { fromMs: number; toMs: number }) => {
+    if (subject) notifySubjectChange(subject.id, ['personal', 'timeline', 'subjects'], window);
+  };
   const priorWindow = useRef({ id: subject?.id, range });
   useEffect(() => {
     const previous = priorWindow.current;
@@ -364,7 +364,7 @@ export function SnapshotGrid({
         failed: true,
       });
     } finally {
-      changed();
+      changed({ fromMs: draft.target.fromMs, toMs: draft.target.toMs });
     }
   }
   function favoriteId(subjectId: string, unitId: string): string {

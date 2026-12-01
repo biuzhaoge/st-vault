@@ -5,6 +5,7 @@ import {
   forwardRef,
   memo,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -13,7 +14,7 @@ import {
   type ReactNode,
   type CSSProperties,
 } from 'react';
-import { subjectDirectory, type Subject } from '@st-vault/api-schema';
+import { directoryStepMs, subjectDirectory, type Subject } from '@st-vault/api-schema';
 import { formatDateTime } from './timeline';
 import {
   DAY_MS,
@@ -40,7 +41,13 @@ import { useSyncClock } from '../../shared/lib/sync';
 import { liveCoverRefreshMs } from '../../shared/lib/image-loader';
 import { TimeRangeControl } from './TimeRangeControl';
 import { indicateRow, panTimeline, joinTimelinePan } from '../../design/motion';
-import { TimelineBands, TimelineRails, TrackLoading, type TrackData } from './TimelineBands';
+import {
+  TimelineBands,
+  TimelineRails,
+  TrackLoading,
+  TrackSweep,
+  type TrackData,
+} from './TimelineBands';
 import { snapCoverageRange } from './selection-range';
 import { calendarDivisions } from './ruler';
 import { TrackGestureSession, type TrackGesture } from './track-gesture';
@@ -257,6 +264,7 @@ const TrackRow = memo(function TrackRow({
   subject,
   rowNumber,
   data,
+  sweepId,
   trackState,
   selected,
   selecting,
@@ -275,6 +283,7 @@ const TrackRow = memo(function TrackRow({
   subject: Subject;
   rowNumber: number;
   data: TrackData | undefined;
+  sweepId: string;
   trackState: 'ready' | 'idle' | 'failed' | 'loading';
   selected: boolean;
   selecting: boolean;
@@ -291,6 +300,23 @@ const TrackRow = memo(function TrackRow({
   onUnfollow?: (subject: Subject) => Promise<void>;
 }) {
   useTranslation();
+  const covered = data
+    ? Math.max(
+        0,
+        scale.position(Math.min(toMs, data.coverage.toMs)) -
+          scale.position(Math.max(fromMs, data.coverage.fromMs)),
+      )
+    : 0;
+  const unknown =
+    data?.pendingRanges?.reduce(
+      (sum, r) =>
+        sum +
+        Math.max(
+          0,
+          scale.position(Math.min(toMs, r.toMs)) - scale.position(Math.max(fromMs, r.fromMs)),
+        ),
+      0,
+    ) ?? 0;
   const { group, orderStatus } = subjectDirectory(subject);
   const archived = group === 'ARCHIVED';
   const status = archived ? 'archived' : orderStatus.toLowerCase();
@@ -334,6 +360,7 @@ const TrackRow = memo(function TrackRow({
         aria-busy={priority === 'visible' && (trackState === 'idle' || trackState === 'loading')}
         className="track-lane"
         data-track-state={trackState}
+        data-track-painted={covered > unknown + 1e-12}
         style={
           data ? ({ '--track-reveal-delay': `${revealDelayMs}ms` } as CSSProperties) : undefined
         }
@@ -359,11 +386,14 @@ const TrackRow = memo(function TrackRow({
           ) : (
             <TimelineRails />
           )}
-          <TrackLoading
-            pendingRanges={data?.pendingRanges}
-            cached={trackState === 'loading' ? data?.coverage : undefined}
-            scale={scale}
-          />
+          {trackState === 'loading' && (
+            <TrackLoading
+              sweepId={sweepId}
+              pendingRanges={data?.pendingRanges}
+              cached={data?.coverage}
+              scale={scale}
+            />
+          )}
         </div>
         {trackState === 'failed' && <small className="track-placeholder">{tr('读取失败')}</small>}
       </div>
@@ -602,7 +632,9 @@ export function TrackBoard({
   // clipping only the right edge to now can invert an upcoming half-day window.
   const { fromMs: queryFrom, toMs: queryTo } = aggregateWindow({ fromMs, toMs }, 5000);
   const buckets = directoryBucketCount(scale.duration);
+  const sweepId = useId();
   const trackPlan = {
+    stepMs: directoryStepMs(scale.duration),
     visible: visibleIds,
     fromMs: queryFrom,
     toMs: queryTo,
@@ -710,6 +742,14 @@ export function TrackBoard({
       style={{ '--subject-row-height': `${SUBJECT_ROW_HEIGHT}px` } as CSSProperties}
       aria-label={tr('主播与录制时间线对照表')}
     >
+      {!scrolling &&
+        visibleIds.some((id) => {
+          const t = presentation.rows.get(id);
+          return (
+            !presentation.failures.has(id) &&
+            (!t || t.partial === true || !!t.data.pendingRanges?.length)
+          );
+        }) && <TrackSweep id={sweepId} />}
       <TimelineHoverPreview ref={hoverPreview} />
       <div className="track-header-viewport" ref={headerViewport}>
         <div className="arrangement-controls">
@@ -1018,6 +1058,7 @@ export function TrackBoard({
                 subject={subject}
                 rowNumber={rowIndex + 1}
                 data={track?.data}
+                sweepId={sweepId}
                 trackState={
                   track && !track.partial && !track.data.pendingRanges?.length
                     ? 'ready'

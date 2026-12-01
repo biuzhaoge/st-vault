@@ -120,6 +120,7 @@ it('scopes committed media updates to their affected rows and flags late footage
   expect(await read()).toMatchObject({
     timelineSubjectIds: ['stripchat:2'],
     timelineWindow: { fromMs: now, toMs: now + 10 },
+    timelineRanges: [{ subjectId: 'stripchat:2', fromMs: now, toMs: now + 10 }],
     calendarChanged: false,
   });
   Object.assign(revisions, {

@@ -19,6 +19,7 @@ const { stateUpdates, request, trackPlan } = vi.hoisted(() => ({
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof React>()),
   useState: (value: unknown) => [value, stateUpdates],
+  useId: () => 'track-sweep',
   useRef: (value: unknown) => ({ current: value }),
   useMemo: (factory: () => unknown) => factory(),
   useEffect: () => undefined,

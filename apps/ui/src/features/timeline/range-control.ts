@@ -1,4 +1,4 @@
-import { MAX_DIRECTORY_BUCKETS } from '@st-vault/api-schema';
+import { MAX_DIRECTORY_BUCKETS, directoryStepMs } from '@st-vault/api-schema';
 import { DAY_MS, calendarSlot, slotTime, dayStart, type ViewWindow } from '../../shared/lib/time';
 import { fullCalendar, type ArchiveCalendar } from './archive-calendar';
 export { DAY_MS, dayStart, type ViewWindow } from '../../shared/lib/time';
@@ -17,8 +17,10 @@ export function aggregateWindow(window: ViewWindow, step: number, start = 0): Vi
 }
 /** The directory displays occupancy in fixed time cells independent of monitor width. */
 export function directoryBucketCount(duration: number): number {
-  const minutes = duration <= DAY_MS ? 15 : duration <= 3 * DAY_MS ? 60 : 120;
-  return Math.max(1, Math.min(MAX_DIRECTORY_BUCKETS, Math.ceil(duration / (minutes * 60000))));
+  return Math.max(
+    1,
+    Math.min(MAX_DIRECTORY_BUCKETS, Math.ceil(duration / directoryStepMs(duration))),
+  );
 }
 export function snapSpan(duration: number): number {
   return RANGE_STOPS.includes(duration) ? duration : DEFAULT_RANGE_MS;

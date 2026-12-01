@@ -35,6 +35,7 @@ import type {
 import type {
   FavoriteRemovalResult,
   MediaTimeRange,
+  DirectoryStepMs,
   MediaDeletePlan,
   PersonalTimeline,
   SnapshotPagesResponse,
@@ -91,9 +92,12 @@ export interface DirectoryBatch {
     coverage: CoverageResponse;
     status: StatusHistoryResponse;
     pendingRanges?: MediaTimeRange[];
+    refreshRanges?: MediaTimeRange[];
   }[];
-  hourRows: number;
-  pendingHours: number;
+  tileRows: number;
+  occupiedTiles: number;
+  pendingTiles: number;
+  stepMs: DirectoryStepMs;
 }
 export interface ArchivePort {
   /** Background source/maintenance reads must not consume playback execution reserves. */
@@ -286,6 +290,7 @@ export interface ArchivePort {
     protection: string[],
     signal?: AbortSignal,
     ranges?: MediaTimeRange[],
+    stepMs?: DirectoryStepMs,
   ): Promise<DirectoryBatch>;
   workbenchRow(
     subjectId: string,

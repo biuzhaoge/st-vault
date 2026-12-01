@@ -381,7 +381,8 @@ try {
             span > 0 &&
             span < width - 1 &&
             Number(getComputedStyle(sweep).opacity) > 0 &&
-            getComputedStyle(sweep, '::after').animationName === 'track-loading-sweep'
+            sweep.getAttribute('fill') ===
+              'url(#' + document.querySelector('.track-sweep-definition linearGradient')?.id + ')'
           );
         });
       },

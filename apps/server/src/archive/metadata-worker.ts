@@ -13,7 +13,7 @@ import type * as AccountSubjectsModule from './account-subjects.js';
 import type * as LayoutModule from '../../../../packages/api-schema/src/recording-layout.js';
 // The worker owns archive database access. No filesystem payload or secret is returned to HTTP.
 import { parentPort, workerData } from 'node:worker_threads';
-import { DirectoryHours } from './directory-hours.js';
+import { DirectoryHours, readDirectoryTiles } from './directory-hours.js';
 import { SqlDatabase } from '../database/sql.js';
 import { initializeBaseSchema } from '../database/catalog-schema.js';
 import { FileLease } from '../database/file-lease.js';
@@ -24,7 +24,7 @@ import { readStatusHistory } from './status-history.js';
 import { createCoverageReader, MINUTE, readWorkbenchHistory } from './coverage-reader.js';
 import { buildDirectoryOverview } from './directory-overview.js';
 import { sampleRanges } from './calendar-window.js';
-import { readDirectoryHours } from './directory-hours.js';
+
 import {
   archiveRestrictionPrefix,
   blockedUnfollowPrefix,
@@ -54,6 +54,7 @@ import type {
   SourceCheckpoint,
   Subject,
   MediaTimeRange,
+  DirectoryStepMs,
 } from '@st-vault/api-schema';
 import type { SubjectInput } from '../ports.js';
 import type { SnapshotItem, SnapshotPagesResponse, SnapshotSession } from '@st-vault/api-schema';
@@ -176,6 +177,7 @@ interface RequestInput {
   includeCleanup?: true;
   activity?: boolean;
   includeProtection?: boolean;
+  stepMs: DirectoryStepMs;
   protection?: string[];
   includePendingDeletion?: boolean;
   enabled: boolean;
@@ -603,7 +605,11 @@ async function requireSubjectDetails(id: string): Promise<SubjectRow> {
 }
 function transaction<T>(action: () => Promise<T>): Promise<T> {
   if (db.isTransaction) return action();
-  if (libraryReady) return library.transaction(db, action);
+  if (libraryReady)
+    return library.transaction(db, action).then((value) => {
+      directoryHours?.changed();
+      return value;
+    });
   return db.transaction(action);
 }
 async function cleanupStep<T extends string>(
@@ -1717,9 +1723,10 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
     to,
     buckets,
     protection,
+    stepMs,
     ranges = [{ fromMs: from, toMs: to }],
   }) => {
-    const summary = await readDirectoryHours(db, ids, ranges);
+    const summary = await readDirectoryTiles(db, ids, ranges, stepMs);
     const result = buildDirectoryOverview({ ids, from, to, buckets, ranges }, summary);
     for (const row of result.rows) {
       if (!protection?.includes(row.subjectId)) continue;

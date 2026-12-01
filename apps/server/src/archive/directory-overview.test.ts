@@ -19,32 +19,30 @@ const empty = {
 const fixture = () => ({
   subjects: [{ id, unlocatedCount: 3 }],
   revision: 7,
-  hours: [
+  stepMs: 900000 as const,
+  sqlRows: 8,
+  tiles: [
     {
       subject: id,
-      hour: 0,
-      cells: [
-        {
-          ...empty,
-          fromMs: 73,
-          toMs: 74,
-          coveredMs: 1,
-          publicMs: quarter,
-          seen: true,
-          favorite: true,
-        },
-        empty,
-        empty,
-        empty,
-      ],
+      start: 0,
+      cell: {
+        ...empty,
+        fromMs: 73,
+        toMs: 74,
+        coveredMs: 1,
+        publicMs: quarter,
+        seen: true,
+        favorite: true,
+      },
     },
   ],
-  pending: [{ subject: id, hour }],
+  pending: [0, 1, 2, 3].map((n) => ({ subject: id, start: hour + n * quarter })),
 });
 describe('bounded directory display', () => {
   it('returns a ready half of a cold two-hour cell, preserving a one-ms clip', () => {
     const batch = buildDirectoryOverview(input, fixture());
-    expect(batch.hourRows).toBe(1);
+    expect(batch.tileRows).toBe(8);
+    expect(batch.occupiedTiles).toBe(1);
     expect(batch.rows[0].pendingRanges).toEqual([range(hour, 2 * hour)]);
     const row = batch.rows[0];
     expect(row.coverage.buckets).toEqual([
@@ -78,7 +76,7 @@ describe('bounded directory display', () => {
     });
     const view = buildDirectoryOverview(
       { ...input, from: 20, to: hour, ranges: [range(20, hour)] },
-      { ...summary, hours: [{ subject: id, hour: 0, cells }] },
+      { ...summary, tiles: cells.map((cell, i) => ({ subject: id, start: i * quarter, cell })) },
     ).rows[0].coverage;
     expect(view.seenSpans).toEqual([range(20, 60), ...cells.slice(1).flatMap((c) => c.seenSpans)]);
     expect(view.unreadSpans).toEqual(cells.flatMap((c) => c.unreadSpans));
@@ -100,7 +98,7 @@ describe('bounded directory display', () => {
     };
     const cov = buildDirectoryOverview(input, {
       ...summary,
-      hours: [{ subject: id, hour: 0, cells: [cell, empty, empty, empty] }],
+      tiles: [{ subject: id, start: 0, cell }],
     }).rows[0].coverage;
     expect(cov.seenSpans).toHaveLength(4);
     expect(cov.unreadSpans).toHaveLength(4);
@@ -122,6 +120,50 @@ describe('bounded directory display', () => {
     ]);
     expect(row.status.buckets[0].durationsMs.PUBLIC).toBe(quarter / 2);
     expect(row.pendingRanges).toBeUndefined();
+  });
+  it('distinguishes known empty and cold portions of a clipped coarse patch', () => {
+    const stepMs = 7200000,
+      from = stepMs - 37,
+      to = stepMs + 32;
+    const patch = buildDirectoryOverview(
+      { ids: [id], from, to, buckets: 1, ranges: [range(from, to)] },
+      {
+        ...fixture(),
+        stepMs,
+        tiles: [{ subject: id, start: 0, cell: empty }],
+        pending: [{ subject: id, start: stepMs }],
+      },
+    );
+    expect(patch.rows[0].coverage).toMatchObject({ fromMs: from, toMs: to, buckets: [] });
+    expect(patch.rows[0].status.buckets.map((b) => range(b.fromMs, b.toMs))).toEqual([
+      range(from, stepMs),
+    ]);
+    expect(patch.rows[0].pendingRanges).toEqual([range(stepMs, to)]);
+    expect(patch.stepMs).toBe(stepMs);
+  });
+  it('returns previously published footage while requiring a refresh until the replacement is authoritative', () => {
+    const summary = fixture(),
+      rangeMs = range(0, quarter);
+    const request = { ids: [id], from: 0, to: quarter, buckets: 1, ranges: [rangeMs] };
+    const updating = buildDirectoryOverview(request, {
+      ...summary,
+      pending: [{ subject: id, start: 0, published: true }],
+    }).rows[0];
+    expect(updating.coverage.buckets[0]?.mediaFromMs).toBe(73);
+    expect(updating.pendingRanges).toBeUndefined();
+    expect(updating.refreshRanges).toEqual([rangeMs]);
+    expect(updating.coverage.revision).toBe(0);
+    const staleEmpty = buildDirectoryOverview(request, {
+      ...summary,
+      tiles: [],
+      pending: [{ subject: id, start: 0, published: true }],
+    }).rows[0];
+    expect(staleEmpty.pendingRanges).toBeUndefined();
+    expect(staleEmpty.refreshRanges).toEqual([rangeMs]);
+    const replaced = buildDirectoryOverview(request, { ...summary, tiles: [], pending: [] })
+      .rows[0];
+    expect(replaced.coverage.buckets).toEqual([]);
+    expect(replaced.pendingRanges).toBeUndefined();
   });
   it('preserves requested subject order and reports unknown ids', () => {
     const summary = fixture();

@@ -7,7 +7,10 @@ import {
 } from '@st-vault/api-schema';
 import { DisplayClock } from './display-clock';
 import { ApiError, ReadRetryError } from './api';
-type Invalidation = Pick<SyncChange, 'timelineSubjectIds' | 'timelineWindow' | 'calendarChanged'>;
+type Invalidation = Pick<
+  SyncChange,
+  'timelineSubjectIds' | 'timelineWindow' | 'timelineRanges' | 'calendarChanged'
+>;
 interface RefreshOptions {
   onClock?: boolean;
   clockIntervalMs?: number;
@@ -33,6 +36,17 @@ export function syncReadFailure(error: unknown, signal?: AbortSignal): SyncReadO
   };
 }
 const EVENT = 'stv-sync';
+interface LocalSubjectChange extends SyncChange {
+  localSubjectId: string;
+}
+export function notifySubjectChange(
+  localSubjectId: string,
+  topics: SyncTopic[],
+  timelineWindow?: SyncChange['timelineWindow'],
+) {
+  const detail: LocalSubjectChange = { localSubjectId, topics, timelineWindow };
+  window.dispatchEvent(new CustomEvent(EVENT, { detail }));
+}
 const CLOCK = 'stv-clock';
 const DISPLAY_CLOCK = 'stv-display-clock';
 let intervalMs = 5000;
@@ -172,6 +186,7 @@ export function usePageSync(enabled: boolean, configuredMs = 5000): void {
             topics?: unknown;
             timelineSubjectIds?: unknown;
             timelineWindow?: SyncChange['timelineWindow'];
+            timelineRanges?: SyncChange['timelineRanges'];
             calendarChanged?: boolean;
           };
           if (!Array.isArray(data.topics)) return;
@@ -196,6 +211,19 @@ export function usePageSync(enabled: boolean, configuredMs = 5000): void {
             data.timelineWindow.toMs > data.timelineWindow.fromMs
           )
             detail.timelineWindow = data.timelineWindow;
+          if (
+            Array.isArray(data.timelineRanges) &&
+            data.timelineRanges.length <= maxTimelineSubjectIds &&
+            data.timelineRanges.every(
+              (r: NonNullable<SyncChange['timelineRanges']>[number]) =>
+                r &&
+                detail.timelineSubjectIds?.includes(r.subjectId) &&
+                Number.isSafeInteger(r.fromMs) &&
+                Number.isSafeInteger(r.toMs) &&
+                r.fromMs < r.toMs,
+            )
+          )
+            detail.timelineRanges = data.timelineRanges;
           if (data.calendarChanged === true) detail.calendarChanged = true;
           window.dispatchEvent(new CustomEvent(EVENT, { detail }));
         } catch (error) {
@@ -255,6 +283,11 @@ function mergeInvalidations(pending: Invalidation | undefined, next: Invalidatio
     b = next.timelineWindow;
   return {
     timelineSubjectIds: ids,
+    ...(pending.timelineRanges &&
+    next.timelineRanges &&
+    pending.timelineRanges.length + next.timelineRanges.length <= maxTimelineSubjectIds
+      ? { timelineRanges: [...pending.timelineRanges, ...next.timelineRanges] }
+      : {}),
     ...(a && b
       ? { timelineWindow: { fromMs: Math.min(a.fromMs, b.fromMs), toMs: Math.max(a.toMs, b.toMs) } }
       : {}),
@@ -360,15 +393,18 @@ export function useSyncRefresh(
       const match = change.topics.filter((topic) => subscribed.includes(topic));
       if (!match.length) return;
       const ids =
-        match.includes('timeline') && match.every((t) => t === 'subjects' || t === 'timeline')
-          ? change.timelineSubjectIds
-          : undefined;
+        'localSubjectId' in change && typeof change.localSubjectId === 'string'
+          ? [change.localSubjectId]
+          : match.includes('timeline') && match.every((t) => t === 'subjects' || t === 'timeline')
+            ? change.timelineSubjectIds
+            : undefined;
       if (ids?.length && timelineSubjectId && !ids.includes(timelineSubjectId)) return;
       schedule(
         ids?.length
           ? {
               timelineSubjectIds: ids,
               timelineWindow: change.timelineWindow,
+              timelineRanges: change.timelineRanges,
               calendarChanged: change.calendarChanged,
             }
           : {},

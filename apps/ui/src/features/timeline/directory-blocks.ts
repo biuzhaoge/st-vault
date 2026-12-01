@@ -1,76 +1,38 @@
-import { DIRECTORY_BLOCK_MS as halfDay, type MediaTimeRange } from '@st-vault/api-schema';
-import { protectionSubjects } from '../../shared/lib/deletion-projection';
+import { slice, join } from './directory-row';
+import {
+  DIRECTORY_BLOCK_MS as halfDay,
+  type MediaTimeRange,
+  type DirectoryStepMs,
+} from '@st-vault/api-schema';
+import { protectionRanges, subtractRanges } from '../../shared/lib/deletion-projection';
 import type { WorkbenchResponse } from './track-data';
 import type { readWorkbench } from './workbench-read';
 
 type Row = WorkbenchResponse['rows'][number];
 interface Block extends MediaTimeRange {
   id: string;
+  width: number;
   row?: Row;
+  dirty?: MediaTimeRange[];
+  protection?: string;
 }
-function slice(row: Row, { fromMs, toMs }: MediaTimeRange): Row {
-  const clip = (spans?: MediaTimeRange[]) =>
-    spans
-      ?.filter((span) => span.fromMs < toMs && span.toMs > fromMs)
-      .map((span) => ({ fromMs: Math.max(fromMs, span.fromMs), toMs: Math.min(toMs, span.toMs) }));
-  const inside = (span: MediaTimeRange) => span.fromMs >= fromMs && span.toMs <= toMs;
+function layout(fromMs: number, toMs: number, buckets: number, stepMs?: DirectoryStepMs) {
+  const span = toMs - fromMs,
+    width = stepMs ?? span / buckets;
+  // DST and folded dates retain one logical block. Local refreshes still use the same resolution.
   return {
-    subjectId: row.subjectId,
-    pendingRanges: clip(row.pendingRanges),
-    coverage: {
-      ...row.coverage,
-      fromMs,
-      toMs,
-      buckets: row.coverage.buckets.filter(inside),
-      favoriteSpans: clip(row.coverage.favoriteSpans),
-      seenSpans: clip(row.coverage.seenSpans),
-      unreadSpans: clip(row.coverage.unreadSpans),
-      protectedSpans: clip(row.coverage.protectedSpans),
-    },
-    status: { ...row.status, fromMs, toMs, buckets: row.status.buckets.filter(inside) },
+    width,
+    blockSize: span % halfDay || span > 14 * halfDay || span / buckets !== width ? span : halfDay,
   };
 }
-function join(rows: Row[], fromMs: number, toMs: number): Row {
-  const first = rows[0];
-  if (rows.length === 1) return first;
-  const newest = rows.reduce((a, b) => (a.coverage.revision >= b.coverage.revision ? a : b));
-  const revision = Math.min(...rows.map((row) => row.coverage.revision));
-  const coverage = {
-    ...newest.coverage,
-    fromMs,
-    toMs,
-    revision,
-    revisionSpans:
-      revision < newest.coverage.revision
-        ? rows.map(({ coverage }) => ({
-            fromMs: coverage.fromMs,
-            toMs: coverage.toMs,
-            revision: coverage.revision,
-          }))
-        : undefined,
-    buckets: rows.flatMap((row) => row.coverage.buckets),
-    favoriteSpans: rows.flatMap((row) => row.coverage.favoriteSpans ?? []),
-    seenSpans: rows.flatMap((row) => row.coverage.seenSpans ?? []),
-    protectedSpans: rows.some((row) => row.coverage.protectedSpans)
-      ? rows.flatMap((row) => row.coverage.protectedSpans ?? [])
-      : undefined,
-    unreadSpans: rows.some((row) => row.coverage.unreadSpans)
-      ? rows.flatMap(
-          ({ coverage }) =>
-            coverage.unreadSpans ??
-            coverage.buckets.map((bucket) => ({
-              fromMs: bucket.mediaFromMs ?? bucket.fromMs,
-              toMs: bucket.mediaToMs ?? bucket.toMs,
-            })),
-        )
-      : undefined,
-  };
-  return {
-    subjectId: first.subjectId,
-    pendingRanges: rows.flatMap((row) => row.pendingRanges ?? []),
-    coverage,
-    status: { ...first.status, fromMs, toMs, buckets: rows.flatMap((row) => row.status.buckets) },
-  };
+function merge(spans: MediaTimeRange[]): MediaTimeRange[] {
+  const out: MediaTimeRange[] = [];
+  for (const { fromMs, toMs } of spans.sort((a, b) => a.fromMs - b.fromMs)) {
+    const last = out.at(-1);
+    if (last && last.toMs >= fromMs) last.toMs = Math.max(last.toMs, toMs);
+    else out.push({ fromMs, toMs });
+  }
+  return out;
 }
 
 /** One bounded cache per mounted directory. The server returns a whole batch for adjacent misses. */
@@ -81,14 +43,43 @@ export class DirectoryBlocks {
     private readonly limit = 256,
   ) {}
 
+  /** A rendered viewport may outlive the LRU used for panning. A local edit should
+   * only reread its changed cells even after that lower cache evicts a visible block. */
+  restore(row: Row, buckets: number, stepMs?: DirectoryStepMs): void {
+    const { subjectId: id, fromMs, toMs } = row.coverage;
+    const { width, blockSize } = layout(fromMs, toMs, buckets, stepMs);
+    for (let lo = fromMs; lo < toMs; lo += blockSize) {
+      const key = `${id}:${lo}:${width}:${blockSize}`;
+      if (this.cache.get(key)?.row) continue;
+      const block = { id, width, fromMs: lo, toMs: lo + blockSize };
+      this.cache.set(key, { ...block, row: slice(row, block) });
+    }
+    while (this.cache.size > this.limit) this.cache.delete(this.cache.keys().next().value!);
+  }
   invalidate(ids?: readonly string[], range?: MediaTimeRange): void {
     const subjects = ids && new Set(ids);
-    for (const [key, block] of this.cache)
-      if (
-        (!subjects || subjects.has(block.id)) &&
-        (!range || (range.fromMs < block.toMs && range.toMs > block.fromMs))
-      )
+    for (const [key, block] of this.cache) {
+      if (subjects && !subjects.has(block.id)) continue;
+      if (!range) {
         this.cache.delete(key);
+        continue;
+      }
+      if (range.fromMs >= block.toMs || range.toMs <= block.fromMs) continue;
+      if (!block.row) {
+        this.cache.delete(key);
+        continue;
+      }
+      const lo =
+        block.fromMs + Math.floor((range.fromMs - block.fromMs) / block.width) * block.width;
+      const hi = block.fromMs + Math.ceil((range.toMs - block.fromMs) / block.width) * block.width;
+      this.cache.set(key, {
+        ...block,
+        dirty: merge([
+          ...(block.dirty ?? []),
+          { fromMs: Math.max(block.fromMs, lo), toMs: Math.min(block.toMs, hi) },
+        ]),
+      });
+    }
   }
   async read(
     ids: string[],
@@ -96,48 +87,53 @@ export class DirectoryBlocks {
     toMs: number,
     buckets: number,
     signal: AbortSignal,
+    stepMs?: DirectoryStepMs,
   ): Promise<WorkbenchResponse> {
-    const span = toMs - fromMs,
-      width = span / buckets;
-    // Calendar gaps and time-zone transitions can make a displayed half-day shorter
-    // than a wall-clock block. The archive owns sampling across those boundaries.
-    if (
-      span % halfDay ||
-      span > 14 * halfDay ||
-      ![900000, 3600000, 7200000].includes(width) ||
-      protectionSubjects(ids).length
-    )
-      return this.fetch(ids, fromMs, toMs, buckets, signal, true);
-
+    const { width, blockSize } = layout(fromMs, toMs, buckets, stepMs);
+    const span = toMs - fromMs;
+    if (![900000, 3600000, 7200000].includes(width))
+      return this.fetch(ids, fromMs, toMs, buckets, signal, true, stepMs);
     const plans = new Map<string, Block[]>();
     const indivisible = new Map<Block, Row>();
     const missing = new Map<string, { from: number; to: number; ids: string[] }>();
     for (const id of ids) {
       const blocks: Block[] = [];
       plans.set(id, blocks);
-      let start = fromMs;
-      const queue = (end: number) => {
-        if (start >= end) return;
-        const key = `${start}:${end}`;
-        const run = missing.get(key) ?? { from: start, to: end, ids: [] };
-        run.ids.push(id);
-        missing.set(key, run);
-      };
-      for (let lo = fromMs; lo < toMs; lo += halfDay) {
-        const key = `${id}:${lo}:${width}`;
+      const gaps: MediaTimeRange[] = [];
+      const protectedWindows = protectionRanges(id);
+      for (let lo = fromMs; lo < toMs; lo += blockSize) {
+        const key = `${id}:${lo}:${width}:${blockSize}`;
         const cached = this.cache.get(key);
-        // A placeholder has a single owner. Late responses can populate their own
-        // plans but cannot resurrect a block invalidated or replaced during a read.
-        const block = cached?.row ? cached : { id, fromMs: lo, toMs: lo + halfDay };
-        if (cached?.row) {
-          queue(lo);
-          start = lo + halfDay;
-        }
+        // Each request owns its replacement. Invalidation may detach it before a late response.
+        const block = cached?.row ? { ...cached } : { id, width, fromMs: lo, toMs: lo + blockSize };
+        const protectedPart = protectedWindows
+          .map((r) => ({
+            fromMs: Math.max(r.fromMs, block.fromMs),
+            toMs: Math.min(r.toMs, block.toMs),
+          }))
+          .filter((r) => r.fromMs < r.toMs);
+        const protection = protectedPart.map((r) => r.fromMs + ':' + r.toMs).join(',');
+        if (block.row && protection !== block.protection)
+          block.dirty = merge([...(block.dirty ?? []), ...protectedPart]);
+        block.protection = protection;
+        gaps.push(
+          ...(block.row
+            ? [
+                ...(block.dirty ?? []),
+                ...(block.row.refreshRanges ?? block.row.pendingRanges ?? []),
+              ]
+            : [block]),
+        );
         this.cache.delete(key);
         this.cache.set(key, block);
         blocks.push(block);
       }
-      queue(toMs);
+      for (const gap of merge(gaps)) {
+        const key = `${gap.fromMs}:${gap.toMs}`;
+        const run = missing.get(key) ?? { from: gap.fromMs, to: gap.toMs, ids: [] };
+        run.ids.push(id);
+        missing.set(key, run);
+      }
     }
     while (this.cache.size > this.limit) this.cache.delete(this.cache.keys().next().value!);
     for (const run of missing.values()) {
@@ -146,9 +142,10 @@ export class DirectoryBlocks {
         run.ids,
         run.from,
         run.to,
-        (run.to - run.from) / width,
+        Math.min(buckets, Math.ceil((run.to - run.from) / width)),
         signal,
         true,
+        width as DirectoryStepMs,
       );
       signal.throwIfAborted();
       const rows = new Map(result.rows.map((row) => [row.subjectId, row]));
@@ -166,20 +163,41 @@ export class DirectoryBlocks {
           row.coverage.toMs === run.to &&
           row.status.fromMs === run.from &&
           row.status.toMs === run.to &&
-          row.coverage.buckets.every(fits) &&
-          row.status.buckets.every(fits);
+          (blockSize === span ||
+            (row.coverage.buckets.every(fits) && row.status.buckets.every(fits)));
         for (const block of plans.get(id)!) {
-          if (block.fromMs < run.from || block.toMs > run.to) continue;
-          const piece = reusable ? slice(row, block) : row;
-          if (reusable && !piece.pendingRanges?.length) block.row = piece;
-          else indivisible.set(block, piece);
+          const fromMs = Math.max(block.fromMs, run.from),
+            toMs = Math.min(block.toMs, run.to);
+          if (fromMs >= toMs) continue;
+          if (block.row) {
+            const update = slice(row, { fromMs, toMs });
+            const refresh = update.refreshRanges ?? update.pendingRanges ?? [];
+            const cached = subtractRanges(refresh, block.row.pendingRanges ?? []);
+            const fresh = subtractRanges([{ fromMs, toMs }], cached);
+            const parts = subtractRanges([block], fresh).map((range) => slice(block.row!, range));
+            parts.push(...fresh.map((range) => slice(update, range)));
+            parts.sort((a, b) => a.coverage.fromMs - b.coverage.fromMs);
+            block.row = join(parts, block.fromMs, block.toMs);
+            block.dirty = merge([
+              ...subtractRanges(block.dirty ?? [], [{ fromMs, toMs }]),
+              ...refresh,
+            ]);
+          } else if (reusable) block.row = slice(row, block);
+          else indivisible.set(block, row);
         }
       }
     }
     return {
       rows: ids.map((id) => {
         const pieces = new Set(plans.get(id)!.map((block) => indivisible.get(block) ?? block.row!));
-        return join([...pieces], fromMs, toMs);
+        const row = join([...pieces], fromMs, toMs);
+        const stale = plans.get(id)!.flatMap((block) => block.dirty ?? []);
+        return stale.length
+          ? {
+              ...row,
+              refreshRanges: merge([...stale, ...(row.refreshRanges ?? row.pendingRanges ?? [])]),
+            }
+          : row;
       }),
     };
   }

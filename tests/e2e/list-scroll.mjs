@@ -20,6 +20,7 @@ try {
   const timelineReads = [];
   let timelineGate = Promise.resolve();
   let firstTrackGate;
+  let refreshProbe;
   const coverPreloads = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('request', (request) => {
@@ -43,6 +44,27 @@ try {
     const packet = await response.json();
     for (const row of packet.rows) {
       const { coverage, status } = row;
+      if (
+        refreshProbe &&
+        ids.length === 1 &&
+        query.get('overview') === '1' &&
+        row.subjectId === refreshProbe.id
+      ) {
+        refreshProbe.requests.push({
+          from: Number(query.get('from')),
+          to: Number(query.get('to')),
+          buckets: Number(query.get('buckets')),
+        });
+        if (refreshProbe.requests.length === 1) {
+          row.pendingRanges = [{ fromMs: coverage.fromMs, toMs: coverage.toMs }];
+          row.refreshRanges = row.pendingRanges;
+          coverage.buckets = [];
+          status.buckets = [];
+          continue;
+        }
+        refreshProbe.retried();
+        await refreshProbe.hold;
+      }
       // This fixture owns all generated coverage and its readiness in the same packet.
       if (ids.length > 1 && row.subjectId === firstTrackGate?.id) {
         row.pendingRanges = [{ fromMs: coverage.fromMs, toMs: coverage.toMs }];
@@ -51,6 +73,7 @@ try {
         continue;
       }
       row.pendingRanges = [];
+      delete row.refreshRanges;
       const count = Number(query.get('buckets'));
       const step = (coverage.toMs - coverage.fromMs) / count;
       coverage.buckets = Array.from({ length: count }, (_, index) => ({
@@ -161,8 +184,14 @@ try {
   );
   const target = 3809;
   const visit = async (top) => {
-    await scroller.evaluate((node, offset) => {
+    await scroller.evaluate(async (node, offset) => {
+      if (node.scrollTop === offset) return;
+      const changed = new Promise((resolve) =>
+        node.addEventListener('scroll', resolve, { once: true }),
+      );
       node.scrollTop = offset;
+      await changed;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }, top);
     await page.waitForFunction(() => {
       const viewport = document.querySelector('.track-table-scroll');
@@ -210,9 +239,7 @@ try {
       p95Ms: frames.sort((a, b) => a - b)[85],
       gridHeight,
       viewportHeight: node.clientHeight,
-      loadingAnimations: node
-        .getAnimations({ subtree: true })
-        .filter((animation) => animation.animationName === 'track-loading-sweep').length,
+      loadingAnimations: document.querySelectorAll('.track-sweep-definition linearGradient').length,
     };
   });
   console.log(JSON.stringify({ spanDays: days, warmedScroll: warm }));
@@ -321,6 +348,58 @@ try {
     'Rows that remain visible keep their loaded content fully visible during and after scrolling',
   );
   await visit(0);
+  const retainedRow = scroller.locator(`.track-row[data-subject-id="${knownId}"] .track-lane`);
+  const existing = await retainedRow.locator('.recording-line').elementHandle();
+  const from = Number(await retainedRow.getAttribute('data-from'));
+  let retried, resume;
+  const retry = new Promise((resolve) => {
+    retried = resolve;
+  });
+  refreshProbe = {
+    id: knownId,
+    requests: [],
+    retried,
+    hold: new Promise((resolve) => {
+      resume = resolve;
+    }),
+  };
+  try {
+    await page.evaluate(
+      ({ id, from }) =>
+        window.dispatchEvent(
+          new CustomEvent('stv-sync', {
+            detail: {
+              topics: ['timeline'],
+              localSubjectId: id,
+              timelineWindow: { fromMs: from + 1, toMs: from + 2 },
+            },
+          }),
+        ),
+      { id: knownId, from },
+    );
+    await Promise.race([
+      retry,
+      page.waitForTimeout(10000).then(() => {
+        throw Error('Missing local range retry');
+      }),
+    ]);
+    assert.equal(await retainedRow.getAttribute('data-track-state'), 'ready');
+    assert.equal(await retainedRow.locator('.track-loading').count(), 0);
+    assert.ok(
+      await existing.evaluate((node) => node.isConnected && node.querySelector('.track-clip')),
+    );
+    const first = refreshProbe.requests[0];
+    assert.equal(first.buckets, 1, JSON.stringify(refreshProbe.requests));
+    assert.deepEqual(
+      refreshProbe.requests[1],
+      first,
+      'Only the previously invalidated cell is retried',
+    );
+  } finally {
+    refreshProbe = undefined;
+    resume();
+    await existing.dispose();
+  }
   timelineGate = new Promise((resolve) => {
     releaseTimeline = resolve;
   });
@@ -364,12 +443,31 @@ try {
   await waitingLane.locator('.track-loading').waitFor();
   const rowId = await waitingLane.evaluate((lane) => lane.closest('.track-row').dataset.subjectId);
   const lane = scroller.locator(`.track-row[data-subject-id="${rowId}"] .track-lane`);
+  assert.equal(await page.locator('.track-sweep-definition linearGradient').count(), 1);
+  const paint = await waitingLane.locator('.track-loading').first().getAttribute('fill');
   assert.equal(
-    await lane
-      .locator('.track-loading')
-      .evaluate((marker) => getComputedStyle(marker, '::after').animationName),
-    'track-loading-sweep',
+    paint,
+    'url(#' +
+      (await page.locator('.track-sweep-definition linearGradient').getAttribute('id')) +
+      ')',
   );
+  const movingSweep = await page
+    .locator('.track-sweep-definition linearGradient')
+    .evaluate(async (gradient) => {
+      const translate = () => gradient.gradientTransform.baseVal.getItem(0).matrix.e;
+      const before = translate();
+      const deadline = performance.now() + 750;
+      while (performance.now() < deadline && translate() === before)
+        await new Promise(requestAnimationFrame);
+      return {
+        before,
+        after: translate(),
+        time: gradient.ownerSVGElement.getCurrentTime(),
+        connected: gradient.isConnected,
+        box: gradient.ownerSVGElement.getBoundingClientRect().toJSON(),
+      };
+    });
+  assert.notEqual(movingSweep.before, movingSweep.after, JSON.stringify(movingSweep));
   const beforeHydration = await lane.boundingBox();
   assert.equal(rowId, visibleIds[0]);
   firstTrackGate = {

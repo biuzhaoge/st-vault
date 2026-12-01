@@ -24,7 +24,7 @@ export async function directoryNavigation(origin, overview) {
       close: () => server.close(),
       async run(subjects, base, day, metrics) {
         let notify;
-        const fetchRows = async (ids, from, to, buckets, signal, overviewRequest) => {
+        const fetchRows = async (ids, from, to, buckets, signal, overviewRequest, stepMs) => {
           const query = new URLSearchParams({
             ids: ids.join(','),
             from: String(from),
@@ -32,6 +32,7 @@ export async function directoryNavigation(origin, overview) {
             buckets: String(buckets),
           });
           if (overviewRequest) query.set('overview', '1');
+          if (stepMs) query.set('stepMs', String(stepMs));
           const response = await fetch(origin + '/api/workbench?' + query, { signal });
           if (!response.ok) throw Error('Workbench ' + response.status);
           const bytes = await response.arrayBuffer();
@@ -71,7 +72,9 @@ export async function directoryNavigation(origin, overview) {
             if ([...rows.values()].some((row) => row.failed))
               done.reject(Error('Directory row failed'));
             const ready = [...rows.values()].filter(
-              (row) => row.data?.coverage.buckets.length && !row.data.pendingRanges?.length,
+              (row) =>
+                row.data?.coverage.buckets.length &&
+                !(row.data.refreshRanges ?? row.data.pendingRanges)?.length,
             );
             if (!firstRowMeasured && ready.length && metrics[name + 'FirstRow']) {
               firstRowMeasured = true;

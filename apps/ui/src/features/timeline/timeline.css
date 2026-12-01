@@ -1,6 +1,6 @@
 .status-line,
 .recording-line,
-.track-loading,
+.track-loading-surface,
 :is(.track-lane, .focus-lane)::before,
 :is(.track-lane, .focus-lane)::after {
   position: absolute;
@@ -14,48 +14,29 @@
   height: calc(100% * var(--status-rail-share));
 }
 .recording-line,
-.track-loading,
+.track-loading-surface,
 :is(.track-lane, .focus-lane)::after {
   top: calc(100% * var(--status-rail-share) + var(--timeline-rail-gap));
   bottom: var(--timeline-rail-gap);
 }
-.track-loading {
-  display: none;
-  opacity: 0;
+.track-sweep-definition {
+  position: fixed;
+  inset: 0 auto auto 0;
   pointer-events: none;
-  transition:
-    opacity var(--motion-fast) var(--motion-ease),
-    display var(--motion-fast) allow-discrete;
 }
-.track-loading::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(105deg, transparent 36%, #fff3 50%, transparent 64%);
-  animation: track-loading-sweep 1.35s ease-in-out infinite;
+.track-loading-surface {
+  width: 100%;
+  height: calc(100% * (1 - var(--status-rail-share)) - 2 * var(--timeline-rail-gap));
+  pointer-events: none;
 }
-.track-row .track-lane[data-track-state='loading'] .track-loading {
-  display: block;
-  opacity: 1;
-  transition-delay: 90ms, 0s;
-}
-@starting-style {
-  .track-row .track-lane[data-track-state='loading'] .track-loading {
-    opacity: 0;
+@media (prefers-reduced-motion: reduce) {
+  .track-loading {
+    fill: #fff2;
   }
 }
-.track-table-scroll[data-scrolling='true'] .track-loading,
-.track-lane[data-track-state='idle'] .track-loading,
-.track-lane[data-track-state='failed'] .track-loading {
-  display: none;
-  transition: none;
-}
-.track-row .track-lane[data-track-state='ready'] .timeline-content {
+.track-row .track-lane[data-track-painted='true'] .timeline-content {
   animation: track-data-reveal var(--motion-fast) var(--motion-ease) var(--track-reveal-delay, 0ms)
     backwards;
-}
-.track-row .track-lane[data-track-state='ready'] .track-loading {
-  transition-delay: var(--track-reveal-delay, 0ms);
 }
 .track-row:has(> .track-lane:focus-visible) > .track-label::after {
   content: '';
@@ -66,14 +47,6 @@
   border-inline-end: 3px solid var(--accent-hover);
   transform: translateY(-50%);
   pointer-events: none;
-}
-@keyframes track-loading-sweep {
-  from {
-    transform: translateX(-65%);
-  }
-  to {
-    transform: translateX(65%);
-  }
 }
 @keyframes track-data-reveal {
   from {

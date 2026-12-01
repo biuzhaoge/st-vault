@@ -43,6 +43,7 @@ import type {
   FavoriteRemovalResult,
   MediaDeletePlan,
   MediaTimeRange,
+  DirectoryStepMs,
   PersonalTimeline,
   SnapshotPagesResponse,
   SnapshotItem,
@@ -60,6 +61,7 @@ import { ARCHIVE_MEDIA_BATCH_LIMIT } from '../ports.js';
 import { removeSubjectLibraryImages } from '../library/images.js';
 import {
   MAX_DIRECTORY_BUCKETS,
+  directoryStepMs,
   MAX_SNAPSHOT_SELECTION,
   MAX_SNAPSHOT_PAGE_SIZE,
 } from '@st-vault/api-schema';
@@ -1304,6 +1306,7 @@ class Archive implements ArchiveHandle {
     protection: string[],
     signal?: AbortSignal,
     validatedRanges?: MediaTimeRange[],
+    requestedStep?: DirectoryStepMs,
   ): Promise<DirectoryBatch> {
     return this.run(async () => {
       ids.forEach(subjectId);
@@ -1321,11 +1324,23 @@ class Archive implements ArchiveHandle {
         (to - from > WORKBENCH_WINDOW_MS
           ? await archiveWindows(this, from, to, WORKBENCH_WINDOW_MS, signal)
           : [{ fromMs: from, toMs: to }]);
+      const duration = ranges.reduce((sum, r) => sum + r.toMs - r.fromMs, 0);
+      const stepMs = requestedStep ?? directoryStepMs(duration);
+      const cells = Math.max(1, Math.ceil(duration / stepMs));
+      if (cells > MAX_DIRECTORY_BUCKETS) failure('INVALID_COVERAGE_WINDOW');
       const protectedIds = protection.filter((id) => ids.includes(id));
       if (protectedIds.length) await this.unitIndex.wait(signal);
       return this.db.read<DirectoryBatch>(
         'workbenchRows',
-        { ids, from, to, buckets, protection: protectedIds, ranges },
+        {
+          ids,
+          from,
+          to,
+          buckets: Math.min(buckets, cells),
+          protection: protectedIds,
+          ranges,
+          stepMs,
+        },
         signal,
       );
     });

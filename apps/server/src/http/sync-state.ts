@@ -72,21 +72,33 @@ export function createSyncState(options: Options) {
       const timelineSubjectIds =
         scoped.length && scoped.length <= maxTimelineSubjectIds ? scoped : undefined;
       let timelineWindow: { fromMs: number; toMs: number } | undefined;
+      let timelineRanges: SyncSnapshot['timelineRanges'];
       if (timelineSubjectIds) {
         // Renewals can extend or shorten the tail lease, but cannot rewrite
         // observations before the previous accepted observation time.
         const ranges = [
           ...(changes ?? []),
           ...(renewed ?? []).map((id) => ({
+            subjectId: id,
             fromMs: previous?.observations.get(id)?.observedAtMs ?? null,
             toMs: Number.MAX_SAFE_INTEGER,
           })),
         ];
-        if (ranges.length && ranges.every((range) => range.fromMs !== null && range.toMs !== null))
+        if (
+          ranges.length &&
+          ranges.every((range) => range.fromMs !== null && range.toMs !== null)
+        ) {
           timelineWindow = {
             fromMs: Math.min(...ranges.map((range) => range.fromMs!)),
             toMs: Math.max(...ranges.map((range) => range.toMs!)),
           };
+          if (ranges.length <= maxTimelineSubjectIds)
+            timelineRanges = ranges.map(({ subjectId, fromMs, toMs }) => ({
+              subjectId,
+              fromMs: fromMs!,
+              toMs: toMs!,
+            }));
+        }
       }
       const today = calendarDate.format(Date.now());
       const calendarChanged = !!changes?.some(
@@ -129,6 +141,7 @@ export function createSyncState(options: Options) {
         ]),
         timelineSubjectIds,
         timelineWindow,
+        timelineRanges,
         calendarChanged,
       };
       previous = { media: revisions.media, observations };

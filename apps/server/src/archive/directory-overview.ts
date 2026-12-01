@@ -1,11 +1,9 @@
 import type { CoverageResponse, MediaTimeRange, StatusHistoryBucket } from '@st-vault/api-schema';
 import type { DirectoryBatch } from '../ports.js';
-import type { readDirectoryHours } from './directory-hours.js';
+import type { readDirectoryTiles } from './directory-hours.js';
 import { sampleRanges } from './calendar-window.js';
 
-const HOUR = 3600000,
-  QUARTER = HOUR / 4;
-type Summary = Awaited<ReturnType<typeof readDirectoryHours>>;
+type Summary = Awaited<ReturnType<typeof readDirectoryTiles>>;
 interface Input {
   ids: string[];
   from: number;
@@ -71,15 +69,18 @@ export function buildDirectoryOverview(
 ): DirectoryBatch {
   const cells = displayCells(input);
   const bySubject = new Map(summary.subjects.map((s) => [s.id, s]));
-  const hours = new Map(summary.hours.map((h) => [h.subject + '/' + h.hour, h]));
-  const dirty = new Set(summary.pending.map((h) => h.subject + '/' + h.hour));
+  const step = summary.stepMs;
+  const tiles = new Map(summary.tiles.map((t) => [t.subject + '/' + t.start, t.cell]));
+  const dirty = new Map(summary.pending.map((t) => [t.subject + '/' + t.start, !!t.published]));
   const rows = input.ids.map((subjectId) => {
     const subject = bySubject.get(subjectId);
     if (!subject) throw new Error('SUBJECT_NOT_FOUND');
     const seenSpans: MediaTimeRange[] = [],
       unreadSpans: MediaTimeRange[] = [],
       favoriteSpans: MediaTimeRange[] = [],
-      pendingRanges: MediaTimeRange[] = [];
+      pendingRanges: MediaTimeRange[] = [],
+      refreshRanges: MediaTimeRange[] = [];
+    let hasStale = false;
     const coverage: CoverageResponse = {
       subjectId,
       fromMs: input.from,
@@ -97,13 +98,24 @@ export function buildDirectoryOverview(
     for (const cell of cells) {
       let from = cell.fromMs;
       while (from < cell.toMs) {
-        // Split at a cold/ready transition so a two-hour cell can display its ready half.
-        const isCold = dirty.has(subjectId + '/' + Math.floor(from / HOUR) * HOUR);
-        let to = Math.min(cell.toMs, (Math.floor(from / HOUR) + 1) * HOUR);
-        while (to < cell.toMs && dirty.has(subjectId + '/' + to) === isCold)
-          to = Math.min(cell.toMs, to + HOUR);
-        if (isCold) append(pendingRanges, from, to);
-        else {
+        const start = Math.floor(from / step) * step;
+        const key = subjectId + '/' + start;
+        const needsRefresh = dirty.has(key);
+        const published = !needsRefresh || dirty.get(key) === true;
+        let to = Math.min(cell.toMs, start + step);
+        while (to < cell.toMs) {
+          const next = subjectId + '/' + to;
+          if (dirty.has(next) !== needsRefresh || (needsRefresh && dirty.get(next) !== published))
+            break;
+          to = Math.min(cell.toMs, to + step);
+        }
+        if (needsRefresh) {
+          append(refreshRanges, from, to);
+          if (published) hasStale = true;
+          else append(pendingRanges, from, to);
+        }
+        // A dirty tile may carry its last published data while a replacement is built.
+        if (published) {
           let mediaFromMs = Infinity,
             mediaToMs = -Infinity,
             coveredMs = 0;
@@ -112,14 +124,13 @@ export function buildDirectoryOverview(
             favorite: MediaTimeRange[] = [];
           const durationsMs = { PUBLIC: 0, PRIVATE: 0, OFFLINE: 0, UNKNOWN: to - from };
           for (let edge = from; edge < to;) {
-            const hour = Math.floor(edge / HOUR) * HOUR,
-              quarter = Math.floor((edge - hour) / QUARTER);
-            const end = Math.min(to, hour + (quarter + 1) * QUARTER);
-            const q = hours.get(subjectId + '/' + hour)?.cells[quarter];
+            const start = Math.floor(edge / step) * step;
+            const end = Math.min(to, start + step);
+            const q = tiles.get(subjectId + '/' + start);
             if (q) {
               const observed = Math.max(0, Math.min(end, now) - edge);
               // Round cumulative categories so a one-millisecond slice never totals more than its width.
-              const scale = (ms: number) => Math.floor((ms * observed) / QUARTER);
+              const scale = (ms: number) => Math.floor((ms * observed) / step);
               const publicMs = scale(q.publicMs),
                 liveMs = scale(q.publicMs + q.privateMs),
                 privateMs = liveMs - publicMs,
@@ -165,7 +176,21 @@ export function buildDirectoryOverview(
       coverage.unreadSpans = unreadSpans;
     }
     if (favoriteSpans.length) coverage.favoriteSpans = favoriteSpans;
-    return { subjectId, coverage, status, ...(pendingRanges.length ? { pendingRanges } : {}) };
+    // The store does not promise a content revision for the retained stale payload.
+    if (hasStale) coverage.revision = 0;
+    return {
+      subjectId,
+      coverage,
+      status,
+      ...(pendingRanges.length ? { pendingRanges } : {}),
+      ...(hasStale ? { refreshRanges } : {}),
+    };
   });
-  return { rows, hourRows: summary.hours.length, pendingHours: summary.pending.length };
+  return {
+    rows,
+    tileRows: summary.sqlRows,
+    occupiedTiles: summary.tiles.length,
+    pendingTiles: summary.pending.length,
+    stepMs: step,
+  };
 }

@@ -40,6 +40,25 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 describe('durable bounded status history', () => {
+  it('reads only the coarse tile touched by a one-minute patch and returns an authoritative empty row', async () => {
+    const { archive } = await create();
+    const read = () =>
+      archive.workbenchRows([id], 60000, 120000, 1, [], undefined, undefined, 7200000);
+    await vi.waitFor(
+      async () => {
+        const result = await read();
+        expect(result.stepMs).toBe(7200000);
+        expect(result.pendingTiles).toBe(0);
+        expect(result.tileRows).toBeLessThanOrEqual(1);
+        expect(result.rows[0].pendingRanges).toBeUndefined();
+        expect(result.rows[0].coverage).toMatchObject({ fromMs: 60000, toMs: 120000, buckets: [] });
+      },
+      { timeout: 10000, interval: 100 },
+    );
+    await expect(
+      archive.workbenchRows([id], 0, 7 * 86400000, 180, [], undefined, undefined, 900000),
+    ).rejects.toThrow('INVALID_COVERAGE_WINDOW');
+  });
   it('shares a single bucket budget across seven disjoint recording dates', async () => {
     const { archive } = await create();
     const day = 86400000;

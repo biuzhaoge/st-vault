@@ -8,6 +8,7 @@ import {
 } from '@st-vault/api-schema';
 import type {
   CoverageResponse,
+  DirectoryStepMs,
   PublicStatus,
   StatusHistoryBucket,
   StatusHistoryResponse,
@@ -55,6 +56,10 @@ const querySchema = z
     to: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     buckets: z.coerce.number().int().min(1).max(720).default(360),
     overview: z.literal('1').optional(),
+    stepMs: z
+      .enum(['900000', '3600000', '7200000'])
+      .transform((value) => Number(value) as DirectoryStepMs)
+      .optional(),
     protection: z
       .string()
       .max(2048)
@@ -63,7 +68,7 @@ const querySchema = z
       .optional(),
   })
   .strict()
-  .refine((value) => value.to > value.from);
+  .refine((value) => value.to > value.from && (!value.stepMs || value.overview));
 function compactStatus(response: StatusHistoryResponse, overview: boolean): StatusHistoryResponse {
   const buckets: StatusHistoryBucket[] = [];
   let previousStatus: PublicStatus | undefined;
@@ -136,8 +141,10 @@ export function registerWorkbench(
     const { signal } = controller;
     let abortedAt: number | undefined;
     let abortSource: AbortSource | undefined;
-    let hourRows = 0,
-      pendingHours = 0,
+    let stepMs: DirectoryStepMs | undefined,
+      tileRows = 0,
+      occupiedTiles = 0,
+      pendingTiles = 0,
       pendingSubjects = 0;
     let maxRowQueueMs = 0,
       maxArchiveReadMs = 0,
@@ -216,12 +223,17 @@ export function registerWorkbench(
             query.protection ?? [],
             signal,
             ranges,
+            query.stepMs,
           ),
         );
         if (!batch || signal.aborted) return;
-        hourRows = batch.hourRows;
-        pendingHours = batch.pendingHours;
-        pendingSubjects = batch.rows.filter((row) => row.pendingRanges?.length).length;
+        tileRows = batch.tileRows;
+        occupiedTiles = batch.occupiedTiles;
+        pendingTiles = batch.pendingTiles;
+        stepMs = batch.stepMs;
+        pendingSubjects = batch.rows.filter(
+          (row) => (row.refreshRanges ?? row.pendingRanges)?.length,
+        ).length;
         rowsBuilt = batch.rows.length;
         await deliver(reply, batch.rows.map(compact), signal);
         return;
@@ -273,7 +285,7 @@ export function registerWorkbench(
       reply.raw.removeListener('close', disconnected);
       const finished = performance.now(),
         elapsedMs = finished - started;
-      const summaryState = pendingHours ? 'cold' : 'warm';
+      const summaryState = pendingTiles ? 'cold' : 'warm';
       const sampleOverview =
         query.overview &&
         !signal.aborted &&
@@ -289,7 +301,9 @@ export function registerWorkbench(
           event: 'workbench_batch_timing',
           spanHours: (query.to - query.from) / 3600000,
           buckets,
-          ...(query.overview ? { summaryState, hourRows, pendingHours, pendingSubjects } : {}),
+          ...(query.overview
+            ? { summaryState, stepMs, tileRows, occupiedTiles, pendingTiles, pendingSubjects }
+            : {}),
           rowsRequested: query.ids.length,
           rowsAdmitted,
           rowsBuilt,

@@ -13,11 +13,13 @@ vi.mock('../../design/use-layout-motion', () => ({ useLayoutMotion: vi.fn() }));
 it('limits the sweep to missing time on both sides and skips collapsed gaps', () => {
   const scale = new ArchiveCalendar([{ fromMs: 1000, toMs: 2000 }]).scale(0, 5000);
   const render = (fromMs: number, toMs: number) =>
-    renderToStaticMarkup(<TrackLoading scale={scale} cached={{ fromMs, toMs }} />);
+    renderToStaticMarkup(
+      <TrackLoading sweepId="test-sweep" scale={scale} cached={{ fromMs, toMs }} />,
+    );
   const middle = render(2000, 4000);
   expect(middle.match(/class="track-loading"/g)).toHaveLength(2);
-  expect(middle).toContain('left:0%;right:75%');
-  expect(middle).toContain('left:75%;right:0%');
+  expect(middle).toContain('x="0" width="25"');
+  expect(middle).toContain('x="75" width="25"');
   expect(render(1000, 5000)).toBe(render(2000, 5000));
   expect(render(-1000, 6000)).toBe('');
 });

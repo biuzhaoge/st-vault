@@ -1,5 +1,17 @@
 # 更新日志 · Changelog
 
+## 0.3.5
+
+### 中文
+
+- 列表时间线按 15 分钟、1 小时和 2 小时三级索引读取。录制写入只标记受影响的时段，后台逐级更新。旧库继续使用原有目录并逐步迁移摘要。
+- 已显示的轨道在后台刷新时持续可见，只有首次加载区域显示扫光，所有可见冷区共用动画。确认删除后立即遮盖对应区间，只刷新受影响的主播和时段。
+
+### English
+
+- The directory timeline reads from 15-minute, one-hour, and two-hour indexes. Recording writes mark affected intervals and the background worker updates each level. Existing libraries retain their data and media mounts while summaries migrate progressively.
+- Published tracks remain visible during background updates. Genuinely cold regions share a loading animation. Accepted deletions hide affected intervals immediately and refresh only affected subjects and time ranges.
+
 ## 0.3.4
 
 ### 中文

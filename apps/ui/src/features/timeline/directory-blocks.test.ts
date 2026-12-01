@@ -68,7 +68,7 @@ it('reuses only complete matching blocks and preserves short evidence and time-s
   expect(shifted.rows[0].status.buckets[0].durationsMs.PUBLIC).toBe(1);
   blocks.invalidate(['b'], { fromMs: half + 1, toMs: half + 2 });
   await read(0, 2 * half);
-  expect(fetch.mock.calls.at(-1)).toEqual(expect.arrayContaining([['b'], half, 2 * half]));
+  expect(fetch.mock.calls.at(-1)).toEqual(expect.arrayContaining([['b'], half, half + width]));
   blocks.invalidate();
   await read(0, 2 * half);
   expect(fetch.mock.calls.at(-1)).toEqual(expect.arrayContaining([['a', 'b'], 0, 2 * half]));
@@ -127,7 +127,7 @@ it.each(['coverage', 'status'] as const)(
     expect(fetch).toHaveBeenCalledTimes(3);
   },
 );
-it('keeps unread media from adjoining blocks and bypasses cached colors for a pending unliked deletion', async () => {
+it('keeps unread media from adjoining blocks and refreshes protected colors only inside a pending unliked deletion', async () => {
   const fetch = vi.fn((ids: string[], from: number, to: number) => {
     const result = packet(ids, from, to);
     if (from === half) {
@@ -163,13 +163,13 @@ it('keeps unread media from adjoining blocks and bypasses cached colors for a pe
   );
   try {
     await read(0, 2 * half);
-    expect(fetch.mock.calls.at(-1)?.slice(0, 3)).toEqual([['a'], 0, 2 * half]);
+    expect(fetch.mock.calls.at(-1)?.slice(0, 3)).toEqual([['a'], 0, half]);
   } finally {
     clearDeletionProjections();
   }
 });
 
-it('keeps ready half-days and retries only the half-day containing cold hours', async () => {
+it('keeps ready data and retries only the subrange carrying a cold marker', async () => {
   const fetch = vi.fn((ids: string[], from: number, to: number) => {
     const result = packet(ids, from, to);
     if (from === 0) result.rows[0].pendingRanges = [{ fromMs: half, toMs: half + width }];
@@ -183,6 +183,40 @@ it('keeps ready half-days and retries only the half-day containing cold hours', 
   await read();
   expect(fetch.mock.calls.map(([, from, to]) => [from, to])).toEqual([
     [0, 2 * half],
-    [half, 2 * half],
+    [half, half + width],
+  ]);
+});
+it('refreshes a single cell without discarding older evidence or its deletion revision until publication', async () => {
+  let stage = 0;
+  const fetch = vi.fn((ids: string[], from: number, to: number) => {
+    const result = packet(ids, from, to);
+    const row = result.rows[0];
+    if (stage > 0) {
+      row.coverage.revision = 8;
+      row.coverage.buckets = [];
+      row.status.buckets = [];
+      if (stage === 1) row.pendingRanges = [{ fromMs: from, toMs: to }];
+    }
+    return Promise.resolve(result);
+  });
+  const blocks = new DirectoryBlocks(fetch);
+  const read = () => blocks.read(['a'], 0, half, half / width, new AbortController().signal);
+  const first = (await read()).rows[0];
+  blocks.invalidate(['a'], { fromMs: 1, toMs: 2 });
+  stage = 1;
+  const stale = (await read()).rows[0];
+  expect(stale.coverage.buckets).toEqual(first.coverage.buckets);
+  expect(stale.coverage.revision).toBe(3);
+  expect(stale.pendingRanges ?? []).toEqual([]);
+  expect(stale.refreshRanges).toEqual([{ fromMs: 0, toMs: width }]);
+  stage = 2;
+  const fresh = (await read()).rows[0];
+  expect(fresh.coverage.buckets).toEqual([]);
+  expect(fresh.coverage.revisionSpans).toContainEqual({ fromMs: 0, toMs: width, revision: 8 });
+  expect(fresh.refreshRanges ?? []).toEqual([]);
+  expect(fetch.mock.calls.map(([, lo, hi]) => [lo, hi])).toEqual([
+    [0, half],
+    [0, width],
+    [0, width],
   ]);
 });

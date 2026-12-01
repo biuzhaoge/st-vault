@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type * as React from 'react';
 import {
   usePageSync,
+  notifySubjectChange,
   useSyncClock,
   useSyncRefresh,
   syncReadFailure,
@@ -154,6 +155,25 @@ it('retains a business invalidation received during the foreground read', async 
   finish();
   await vi.advanceTimersByTimeAsync(80);
   expect(read).toHaveBeenCalledTimes(2);
+});
+it('keeps local deletion notifications scoped across personal and timeline subscriptions', async () => {
+  environment();
+  const read = vi.fn(() => Promise.resolve());
+  useSyncRefresh(['personal', 'timeline'], read, true, '', {
+    timelineSubjectId: 'stripchat:1',
+    readOnMount: false,
+  });
+  mount();
+  const range = { fromMs: 10, toMs: 20 };
+  notifySubjectChange('stripchat:2', ['personal', 'timeline'], range);
+  await vi.advanceTimersByTimeAsync(80);
+  expect(read).not.toHaveBeenCalled();
+  notifySubjectChange('stripchat:1', ['personal', 'timeline'], range);
+  await vi.advanceTimersByTimeAsync(80);
+  expect(read).toHaveBeenCalledWith(
+    expect.any(AbortSignal),
+    expect.objectContaining({ timelineWindow: range }),
+  );
 });
 it('filters unrelated observation changes and retains broad invalidation', async () => {
   environment();

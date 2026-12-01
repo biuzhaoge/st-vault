@@ -65,8 +65,10 @@ const basic = (): Archive => ({
         ...rowData(subjectId),
         pendingRanges: [{ fromMs: 0, toMs: 1 }],
       })),
-      hourRows: ids.length,
-      pendingHours: ids.length,
+      tileRows: ids.length,
+      occupiedTiles: ids.length,
+      pendingTiles: ids.length,
+      stepMs: 900000 as const,
     }),
   ),
 });
@@ -113,14 +115,29 @@ describe('bounded batched workbench reads', () => {
       await app.close();
     }
   });
+  it('keeps the original overview resolution for a single changed minute', async () => {
+    const archive = basic(),
+      app = appFor(archive);
+    try {
+      const target = '/api/workbench?ids=stripchat:1&from=60000&to=120000&buckets=1';
+      expect((await app.inject(target + '&overview=1&stepMs=7200000')).statusCode).toBe(200);
+      expect(vi.mocked(archive.workbenchRows!).mock.calls[0].at(-1)).toBe(7200000);
+      expect((await app.inject(target + '&overview=1&stepMs=60000')).statusCode).toBe(400);
+      expect((await app.inject(target + '&stepMs=7200000')).statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
   it('keeps status totals on half-day boundaries for reusable directory blocks', async () => {
     const half = 12 * 3600000;
     const app = appFor({
       ...basic(),
       workbenchRows: ([id]) =>
         Promise.resolve({
-          hourRows: 24,
-          pendingHours: 0,
+          tileRows: 24,
+          occupiedTiles: 24,
+          pendingTiles: 0,
+          stepMs: 900000,
           rows: [
             {
               subjectId: id,

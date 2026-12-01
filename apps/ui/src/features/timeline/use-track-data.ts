@@ -1,3 +1,4 @@
+import { asRow } from './track-preview';
 import { startTransition, useEffect, useReducer, useRef, useState } from 'react';
 import type { SyncTopic } from '@st-vault/api-schema';
 import { useSyncRefresh } from '../../shared/lib/sync';
@@ -16,7 +17,14 @@ export function useTrackData(plan: Omit<TrackPlan, 'revision'>): TrackLoader {
   const [blocks] = useState(() => new DirectoryBlocks(readWorkbench));
   loader.current ??= new TrackLoader(
     async (ids, current, signal) => {
-      const packet = await blocks.read(ids, current.fromMs, current.toMs, current.buckets, signal);
+      const packet = await blocks.read(
+        ids,
+        current.fromMs,
+        current.toMs,
+        current.buckets,
+        signal,
+        current.stepMs,
+      );
       return packet.rows.map((row) => ({
         subjectId: row.subjectId,
         data: trackData(row, true),
@@ -29,7 +37,7 @@ export function useTrackData(plan: Omit<TrackPlan, 'revision'>): TrackLoader {
   const visible = plan.visible.join('|');
   useEffect(() => {
     loader.current!.update({ ...latest.current, revision });
-  }, [visible, plan.fromMs, plan.toMs, plan.buckets, plan.paused, revision]);
+  }, [visible, plan.fromMs, plan.toMs, plan.buckets, plan.stepMs, plan.paused, revision]);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -43,10 +51,22 @@ export function useTrackData(plan: Omit<TrackPlan, 'revision'>): TrackLoader {
   useSyncRefresh(
     trackTopics,
     (_signal, change) => {
-      blocks.invalidate(change?.timelineSubjectIds, change?.timelineWindow);
-      if (change?.timelineSubjectIds)
-        loader.current?.invalidate(change.timelineSubjectIds, change.timelineWindow);
-      else setRevision((value) => value + 1);
+      const ids = change?.timelineSubjectIds;
+      if (!ids) {
+        blocks.invalidate(undefined, change?.timelineWindow);
+        setRevision((value) => value + 1);
+      } else {
+        for (const id of ids) {
+          const windows = change?.timelineRanges?.filter((range) => range.subjectId === id) ?? [];
+          if (windows.length || change?.timelineWindow) {
+            const known = loader.current?.published(id);
+            if (known) blocks.restore(asRow(known.data), known.plan.buckets, known.plan.stepMs);
+          }
+          for (const window of windows.length ? windows : [change?.timelineWindow])
+            blocks.invalidate([id], window);
+        }
+        loader.current?.invalidate(ids, change?.timelineWindow, change?.timelineRanges);
+      }
       return Promise.resolve();
     },
     true,

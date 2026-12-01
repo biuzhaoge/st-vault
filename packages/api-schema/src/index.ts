@@ -125,6 +125,14 @@ export interface StatusHistoryBucket {
 }
 export const DIRECTORY_BLOCK_MS = 12 * 3600000;
 export const MAX_DIRECTORY_BUCKETS = 180;
+export type DirectoryStepMs = 900000 | 3600000 | 7200000;
+export function directoryStepMs(visibleDurationMs: number): DirectoryStepMs {
+  return visibleDurationMs <= 86400000
+    ? 900000
+    : visibleDurationMs <= 3 * 86400000
+      ? 3600000
+      : 7200000;
+}
 export function dominantStatus(bucket: StatusHistoryBucket): PublicStatus {
   let best: PublicStatus = 'UNKNOWN';
   for (const state of ['PUBLIC', 'PRIVATE', 'OFFLINE'] as const)

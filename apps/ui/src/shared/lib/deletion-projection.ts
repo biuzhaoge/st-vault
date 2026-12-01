@@ -15,6 +15,8 @@ export interface DeletionProjection {
   pendingAdmission?: 'submitting' | 'uncertain';
 }
 let entries: DeletionProjection[] = [];
+let bySubject = new Map<string, DeletionProjection[]>();
+const noDeletions: DeletionProjection[] = [];
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
@@ -25,10 +27,27 @@ const subscribe = (listener: () => void) => {
 const snapshot = () => entries;
 function publish(next: DeletionProjection[]): void {
   entries = next.slice(-128);
+  const grouped = new Map<string, DeletionProjection[]>();
+  for (const entry of entries) {
+    const id = entry.job.subjectId;
+    const list = grouped.get(id);
+    if (list) list.push(entry);
+    else grouped.set(id, [entry]);
+  }
+  for (const [id, list] of grouped) {
+    const old = bySubject.get(id);
+    if (old?.length === list.length && list.every((entry, index) => entry === old[index]))
+      grouped.set(id, old);
+  }
+  bySubject = grouped;
   listeners.forEach((listener) => listener());
 }
-export function useDeletionProjections(): DeletionProjection[] {
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
+export function useDeletionProjections(subjectId?: string | null): DeletionProjection[] {
+  const get =
+    subjectId === undefined
+      ? snapshot
+      : () => (subjectId ? bySubject.get(subjectId) : undefined) ?? noDeletions;
+  return useSyncExternalStore(subscribe, get, get);
 }
 export function clearDeletionProjections(): void {
   publish([]);
@@ -172,16 +191,18 @@ export function projectionRanges(
 }
 
 /** Only unfinished, not-yet-published unliked deletions need a server mask. */
-export function protectionSubjects(ids: string[]): string[] {
-  return ids.filter((id) =>
-    entries.some(
+export function protectionRanges(id: string): MediaTimeRange[] {
+  return (bySubject.get(id) ?? [])
+    .filter(
       (entry) =>
-        entry.job.subjectId === id &&
         entry.pendingAdmission !== 'uncertain' &&
         entry.target.kind === 'range' &&
         entry.target.mode === 'unliked' &&
         entry.job.deletionRevision === undefined &&
         !['failed', 'completed'].includes(entry.job.state),
-    ),
-  );
+    )
+    .map((entry) => entry.target);
+}
+export function protectionSubjects(ids: string[]): string[] {
+  return ids.filter((id) => protectionRanges(id).length > 0);
 }

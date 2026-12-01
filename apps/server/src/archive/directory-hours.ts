@@ -1,4 +1,4 @@
-import type { MediaTimeRange } from '@st-vault/api-schema';
+import type { DirectoryStepMs, MediaTimeRange } from '@st-vault/api-schema';
 import type { SqlDatabase } from '../database/sql.js';
 import type { createCoverageReader } from './coverage-reader.js';
 import { initializeDirectoryHourSchema } from './directory-hour-schema.js';
@@ -11,142 +11,94 @@ interface HourKey {
   subject: string;
   hour: number;
 }
-export interface DirectoryQuarter {
-  fromMs: number | null;
-  toMs: number | null;
-  coveredMs: number;
-  seen: boolean;
-  unread: boolean;
-  favorite: boolean;
-  seenSpans?: MediaTimeRange[];
-  unreadSpans?: MediaTimeRange[];
-  favoriteSpans?: MediaTimeRange[];
-  publicMs: number;
-  privateMs: number;
-  offlineMs: number;
-}
-export interface DirectoryHour extends HourKey {
-  cells: DirectoryQuarter[];
-}
-// PostgreSQL returns JSONB via text. Positional tuples avoid serializing nine
-// field names per quarter; a known-empty hour occupies a single empty array.
-type MarkOffsets = [number[] | null, number[] | null, number[] | null];
-type StoredQuarter = [
-  number,
-  number | null,
-  number | null,
-  number,
-  number,
-  number,
-  number,
-  number,
-  MarkOffsets?,
-];
-const emptyQuarter: DirectoryQuarter = {
-  fromMs: null,
-  toMs: null,
-  coveredMs: 0,
-  seen: false,
-  unread: false,
-  favorite: false,
-  publicMs: 0,
-  privateMs: 0,
-  offlineMs: 0,
-};
-function expand(offsets: number[], origin: number): MediaTimeRange[] {
-  const spans: MediaTimeRange[] = [];
-  for (let i = 0; i < offsets.length; i += 2)
-    spans.push({ fromMs: origin + offsets[i], toMs: origin + offsets[i + 1] });
-  return spans;
-}
-// The database has already selected at most four real runs per class/quarter.
-// Omit offsets for a uniform mark; partial marks store only relative endpoints.
-function markOffsets(spans: MediaTimeRange[] | undefined, lo: number, hi: number): number[] {
-  if (!spans) return [];
-  let first = 0,
-    last = spans.length;
-  while (first < last) {
-    const mid = (first + last) >>> 1;
-    if (spans[mid].toMs <= lo) first = mid + 1;
-    else last = mid;
-  }
-  const out: number[] = [];
-  for (let i = first; i < spans.length && spans[i].fromMs < hi; i++) {
-    out.push(Math.max(lo, spans[i].fromMs) - lo, Math.min(hi, spans[i].toMs) - lo);
-  }
-  return out;
-}
-function unpack(cells: StoredQuarter[]): DirectoryQuarter[] {
-  const result = Array<DirectoryQuarter>(4).fill(emptyQuarter);
-  for (const [
-    index,
-    fromMs,
-    toMs,
-    coveredMs,
-    flags,
-    publicMs,
-    privateMs,
-    offlineMs,
-    marks,
-  ] of cells)
-    result[index] = {
-      fromMs,
-      toMs,
-      coveredMs,
-      seen: !!(flags & 1),
-      unread: !!(flags & 2),
-      favorite: !!(flags & 4),
-      ...(marks?.[0] && fromMs !== null ? { seenSpans: expand(marks[0], fromMs) } : {}),
-      ...(marks?.[1] && fromMs !== null ? { unreadSpans: expand(marks[1], fromMs) } : {}),
-      ...(marks?.[2] && fromMs !== null ? { favoriteSpans: expand(marks[2], fromMs) } : {}),
-      publicMs,
-      privateMs,
-      offlineMs,
-    };
-  return result;
-}
+export type { DirectoryQuarter } from './directory-tile-codec.js';
+import {
+  emptyQuarter,
+  markOffsets,
+  unpack,
+  mergeTiles,
+  type DirectoryQuarter,
+  type StoredQuarter,
+} from './directory-tile-codec.js';
 const keyOf = (subject: string, hour: number) => `${subject}/${hour}`;
 const floorHour = (time: number) => Math.floor(time / HOUR) * HOUR;
 
-export async function readDirectoryHours(
+export async function readDirectoryTiles(
   db: SqlDatabase,
   ids: readonly string[],
   ranges: readonly MediaTimeRange[],
+  stepMs: DirectoryStepMs,
 ) {
   const subjects = await db
     .prepare(
-      `SELECT id,unlocated AS "unlocatedCount" FROM subjects
-    WHERE id IN (SELECT jsonb_array_elements_text(?::jsonb))`,
+      `SELECT s.id,s.unlocated AS "unlocatedCount",p.next_hour AS frontier,
+    (SELECT revision FROM counters WHERE id=1) AS revision FROM subjects s
+    LEFT JOIN directory_hour_progress p ON p.subject=s.id
+    WHERE s.id IN(SELECT jsonb_array_elements_text(?::jsonb))`,
     )
-    .all<{ id: string; unlocatedCount: number }>(JSON.stringify(ids));
-  const revision =
-    (await db.prepare('SELECT revision FROM counters WHERE id=1').get<{ revision: number }>())
-      ?.revision ?? 0;
-  const stored = await db
+    .all<{ id: string; unlocatedCount: number; frontier: number | null; revision: number }>(
+      JSON.stringify(ids),
+    );
+  const records = await db
     .prepare(
-      `WITH windows AS (
-    SELECT DISTINCT x.hour FROM jsonb_to_recordset(?::jsonb) AS r("fromMs" bigint,"toMs" bigint)
-    CROSS JOIN LATERAL generate_series(r."fromMs"/3600000*3600000,(r."toMs"-1)/3600000*3600000,3600000) x(hour)
-  ) SELECT d.subject,d.hour,d.cells FROM jsonb_array_elements_text(?::jsonb) s(id)
-    CROSS JOIN windows JOIN directory_hours d ON d.subject=s.id AND d.hour=windows.hour
-    WHERE d.ready=3 ORDER BY d.subject,d.hour`,
+      `WITH windows AS MATERIALIZED (
+    SELECT DISTINCT generate_series(r."fromMs"/$3::bigint*$3,(r."toMs"-1)/$3*$3,$3) AS start
+    FROM jsonb_to_recordset($1::jsonb) r("fromMs" bigint,"toMs" bigint)
+  ) SELECT s.id AS subject,w.start,t.ready,t.cells,h.legacy,h.built
+    FROM jsonb_array_elements_text($2::jsonb) s(id) CROSS JOIN windows w
+    LEFT JOIN LATERAL (SELECT ready,cells FROM directory_tiles
+      WHERE subject=s.id AND step=$3 AND start=w.start LIMIT 1) t ON true
+    LEFT JOIN LATERAL (SELECT bool_or(ready IN(3,6) OR cells IS NOT NULL) AS legacy,
+      count(*) FILTER(WHERE ready IN(7,8,9))=GREATEST(1,$3/3600000) AS built
+      FROM directory_hours WHERE t.ready IS NULL AND subject=s.id
+        AND hour>=w.start/3600000*3600000 AND hour<w.start+$3) h ON true
+    ORDER BY s.id,w.start`,
     )
-    .all<HourKey & { cells: StoredQuarter[] }>(JSON.stringify(ranges), JSON.stringify(ids));
-  const hours = stored.map(({ subject, hour, cells }) => ({ subject, hour, cells: unpack(cells) }));
-  const present = new Set(hours.map((row) => keyOf(row.subject, row.hour)));
-  const pending: HourKey[] = [];
-  for (const { id: subject } of subjects) {
-    for (const range of ranges) {
-      for (let hour = floorHour(range.fromMs); hour < range.toMs; hour += HOUR) {
-        const key = keyOf(subject, hour);
-        if (present.has(key)) continue;
-        present.add(key);
-        pending.push({ subject, hour });
-      }
+    .all<{
+      subject: string;
+      start: number;
+      ready: number | null;
+      cells: StoredQuarter[] | null;
+      legacy: boolean;
+      built: boolean;
+    }>(JSON.stringify(ranges), JSON.stringify(ids), stepMs);
+  const bySubject = new Map(subjects.map((s) => [s.id, s]));
+  const tiles: { subject: string; start: number; cell: DirectoryQuarter }[] = [];
+  const pending: { subject: string; start: number; published?: true }[] = [];
+  const requests = new Map<string, HourKey>();
+  for (const row of records) {
+    const subj = bySubject.get(row.subject);
+    if (!subj) continue;
+    if (row.ready === 2 || row.ready === 3) {
+      if (row.cells?.length)
+        tiles.push({ subject: row.subject, start: row.start, cell: unpack(row.cells)[0] });
+      if (row.ready === 2) continue;
     }
+    if (row.ready === null && row.built) continue;
+    if (
+      row.ready === null &&
+      !row.legacy &&
+      subj.frontier !== null &&
+      (subj.frontier === -1 || row.start + stepMs <= subj.frontier)
+    )
+      continue;
+    pending.push({
+      subject: row.subject,
+      start: row.start,
+      ...(row.ready === 3 ? { published: true as const } : {}),
+    });
+    for (let hour = floorHour(row.start); hour < row.start + stepMs; hour += HOUR)
+      requests.set(keyOf(row.subject, hour), { subject: row.subject, hour });
   }
-  stores.get(db)?.request(pending);
-  return { subjects, revision, hours, pending };
+  stores.get(db)?.request([...requests.values()]);
+  return {
+    subjects: subjects.map(({ id, unlocatedCount }) => ({ id, unlocatedCount })),
+    revision: subjects[0]?.revision ?? 0,
+    stepMs,
+    tiles,
+    pending,
+    sqlRows: records.length,
+  };
 }
 
 export class DirectoryHours {
@@ -155,6 +107,9 @@ export class DirectoryHours {
   private running?: Promise<void>;
   private busy?: () => boolean;
   private scheduled = Infinity;
+  private probedAt = 0;
+  private changedWhileRunning = false;
+  private migrateAfter = 0;
   constructor(
     private readonly db: SqlDatabase,
     private readonly coverage: ReturnType<typeof createCoverageReader>,
@@ -165,7 +120,11 @@ export class DirectoryHours {
   }
   start(busy: () => boolean): void {
     this.busy = busy;
-    this.schedule(30000);
+    this.schedule(500);
+  }
+  changed(): void {
+    if (this.running) this.changedWhileRunning = true;
+    this.schedule(Math.max(500, this.probedAt + 2000 - Date.now()));
   }
   private schedule(delay: number): void {
     if (!this.busy || this.running || Date.now() + delay >= this.scheduled) return;
@@ -180,8 +139,14 @@ export class DirectoryHours {
         this.running = this.db.postgres
           .inLane('background', async () => {
             if (await this.buildRequested(this.busy?.() ? 4 : GROUP)) next = 50;
-            else if (this.busy?.()) next = 10000;
-            else if (await this.backfill()) next = 2000;
+            else {
+              const pressure = this.busy?.();
+              const migrate = !pressure && Date.now() >= this.migrateAfter;
+              this.probedAt = Date.now();
+              if (await this.backfill(migrate)) next = pressure ? 2000 : 300;
+              else if (migrate) this.migrateAfter = Date.now() + 60000;
+              else next = pressure ? 5000 : Math.max(1000, this.migrateAfter - Date.now());
+            }
           })
           .catch((error: unknown) => {
             console.error('directory_hours_build_failed', error);
@@ -189,6 +154,10 @@ export class DirectoryHours {
           })
           .finally(() => {
             this.running = undefined;
+            if (this.changedWhileRunning) {
+              next = Math.min(next, Math.max(500, this.probedAt + 2000 - Date.now()));
+              this.changedWhileRunning = false;
+            }
             this.schedule(this.queue.size ? Math.min(next, 100) : next);
           });
       }, delay),
@@ -225,92 +194,200 @@ export class DirectoryHours {
     return true;
   }
   private async build(subject: string, from: number, to: number): Promise<void> {
-    const { db } = this;
+    const db = this.db,
+      q = 900000,
+      pair = 2 * HOUR;
+    from = Math.floor(from / pair) * pair;
+    to = Math.ceil(to / pair) * pair;
     const claimed = await db.transaction(async () => {
       await db
         .prepare('SELECT pg_advisory_xact_lock(hashtextextended(?::text,864034))')
         .get(subject);
       return db
         .prepare(
-          `INSERT INTO directory_hours AS d(subject,hour,ready)
-        SELECT s.id,h,1 FROM subjects s CROSS JOIN generate_series(?::bigint,?::bigint-1,3600000) h WHERE s.id=?
-        ON CONFLICT(subject,hour) DO UPDATE SET ready=1 WHERE d.ready<>3 RETURNING hour`,
+          `INSERT INTO directory_hours AS h(subject,hour,ready)
+        SELECT s.id,start,CASE WHEN p.next_hour=-1 OR start+3600000<=p.next_hour THEN 9 ELSE 1 END
+        FROM subjects s LEFT JOIN directory_hour_progress p ON p.subject=s.id
+        CROSS JOIN generate_series(?::bigint,?::bigint-1,3600000) start WHERE s.id=?
+        ON CONFLICT(subject,hour) DO UPDATE SET ready=CASE WHEN h.ready IN(8,9) THEN 9 ELSE 1 END WHERE h.ready<>7 RETURNING hour,cells,ready`,
         )
-        .all<{ hour: number }>(from, to, subject);
+        .all<{ hour: number; cells: StoredQuarter[] | null; ready: number }>(from, to, subject);
     });
     if (!claimed.length) return;
-    const rows = await db.postgres.transaction(
+    interface Tile {
+      start: number;
+      cells: StoredQuarter[];
+    }
+    const result = await db.postgres.transaction(
       async () => {
         if (!(await db.prepare('SELECT 1 FROM subjects WHERE id=?').get(subject))) return [];
-        const n = ((to - from) / HOUR) * 4;
-        const cov = await this.coverage({
-          id: subject,
-          from,
-          to,
-          buckets: n,
-          directoryMarks: true,
-        });
-        const status = await readStatusHistory(db, subject, from, to, n, to);
-        return claimed.map(({ hour }) => {
-          const offset = ((hour - from) / HOUR) * 4;
-          const cells: StoredQuarter[] = [];
-          cov.buckets.slice(offset, offset + 4).forEach((b, i) => {
-            const times = status.buckets[offset + i].durationsMs;
+        const existing = await db
+          .prepare(
+            `SELECT start,ready FROM directory_tiles WHERE subject=? AND step=900000 AND start>=? AND start<?`,
+          )
+          .all<{ start: number; ready: number }>(subject, from, to);
+        const ready = new Map(existing.map((t) => [t.start, t.ready]));
+        const source: number[] = [],
+          result: Tile[] = [];
+        for (const h of claimed.sort((a, b) => a.hour - b.hour)) {
+          const legacy = h.cells ? unpack(h.cells) : undefined;
+          for (let i = 0; i < 4; i++) {
+            const start = h.hour + i * q,
+              state = ready.get(start);
+            if (state === 2 || (state === undefined && h.ready === 9)) continue;
+            if (state === undefined && legacy)
+              result.push({ start, cells: mergeTiles([legacy[i]]) });
+            else source.push(start);
+          }
+        }
+        // A new directory window may contain several already-published quarters.
+        // Read only contiguous dirty runs; extending a recording reads one quarter.
+        for (let j = 0; j < source.length;) {
+          const begin = source[j++];
+          let end = begin + q;
+          while (j < source.length && source[j] === end) {
+            j++;
+            end += q;
+          }
+          const n = (end - begin) / q;
+          const cov = await this.coverage({
+            id: subject,
+            from: begin,
+            to: end,
+            buckets: n,
+            directoryMarks: true,
+          });
+          const status = await readStatusHistory(db, subject, begin, end, n, end);
+          for (const [i, b] of cov.buckets.entries()) {
+            const times = status.buckets[i].durationsMs;
             const lo = b.mediaFromMs ?? b.fromMs,
               hi = b.mediaToMs ?? b.toMs;
-            const occupied = b.coveredMs > 0;
-            if (!occupied && !times.PUBLIC && !times.PRIVATE && !times.OFFLINE) return;
-            const partial: MarkOffsets = [null, null, null];
-            let flags = 0;
-            if (occupied) {
-              const classes = [cov.seenSpans, cov.unreadSpans, cov.favoriteSpans];
-              for (let k = 0; k < classes.length; k++) {
-                const offsets = markOffsets(classes[k], lo, hi);
-                if (!offsets.length && !(k === 1 && !cov.unreadSpans)) continue;
-                flags |= 1 << k;
+            const cell: DirectoryQuarter = {
+              ...emptyQuarter,
+              fromMs: b.mediaFromMs ?? null,
+              toMs: b.mediaToMs ?? null,
+              coveredMs: b.coveredMs,
+              publicMs: times.PUBLIC,
+              privateMs: times.PRIVATE,
+              offlineMs: times.OFFLINE,
+            };
+            if (b.coveredMs) {
+              for (const [key, spans] of [
+                ['seen', cov.seenSpans],
+                ['unread', cov.unreadSpans],
+                ['favorite', cov.favoriteSpans],
+              ] as const) {
+                const offsets = markOffsets(spans, lo, hi);
+                cell[key] = !!offsets.length || (key === 'unread' && !cov.unreadSpans);
                 if (
                   offsets.length &&
                   !(offsets.length === 2 && offsets[0] === 0 && offsets[1] === hi - lo)
-                )
-                  partial[k] = offsets;
+                ) {
+                  const ranges: MediaTimeRange[] = [];
+                  for (let k = 0; k < offsets.length; k += 2)
+                    ranges.push({ fromMs: lo + offsets[k], toMs: lo + offsets[k + 1] });
+                  cell[`${key}Spans`] = ranges;
+                }
               }
             }
-            const packed: StoredQuarter = [
-              i,
-              b.mediaFromMs ?? null,
-              b.mediaToMs ?? null,
-              b.coveredMs,
-              flags,
-              times.PUBLIC,
-              times.PRIVATE,
-              times.OFFLINE,
-            ];
-            if (partial.some(Boolean)) packed.push(partial);
-            cells.push(packed);
-          });
-          return { hour, cells };
-        });
+            result.push({ start: begin + i * q, cells: mergeTiles([cell]) });
+          }
+        }
+        return result;
       },
       { lane: 'background', readOnly: true, repeatableRead: true },
     );
-    if (rows.length)
+    await db.transaction(async () => {
+      await db
+        .prepare('SELECT pg_advisory_xact_lock(hashtextextended(?::text,864034))')
+        .get(subject);
+      const committed = await db
+        .prepare(
+          `UPDATE directory_hours SET ready=7,cells=NULL
+        WHERE subject=? AND ready IN(1,9) AND hour IN(SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb)) RETURNING hour`,
+        )
+        .all<{ hour: number }>(subject, JSON.stringify(claimed.map((h) => h.hour)));
+      if (!committed.length) return;
+      const accepted = new Set(committed.map((h) => h.hour));
+      const write = async (step: number, tiles: Tile[]) => {
+        if (!tiles.length) return;
+        await db
+          .prepare(
+            `INSERT INTO directory_tiles(subject,step,start,ready,cells)
+          SELECT ?::text,?::integer,x.start,2,x.cells FROM jsonb_to_recordset(?::jsonb) x(start bigint,cells jsonb)
+          ON CONFLICT(subject,step,start) DO UPDATE SET ready=2,cells=excluded.cells`,
+          )
+          .run(subject, step, JSON.stringify(tiles));
+      };
+      await write(
+        q,
+        result.filter((r) => accepted.has(floorHour(r.start))),
+      );
+      const parents = new Set([...accepted].map((h) => Math.floor(h / pair) * pair));
+      const parts = await db
+        .prepare(
+          `SELECT start,cells,ready FROM directory_tiles WHERE subject=? AND step=900000
+        AND start>=? AND start<? ORDER BY start`,
+        )
+        .all<Tile & { ready: number }>(subject, from, to);
+      const children = new Map(
+        parts.map((t) => [t.start, t.ready === 2 ? unpack(t.cells)[0] : null]),
+      );
+      const known = new Set(
+        (
+          await db
+            .prepare(
+              'SELECT hour FROM directory_hours WHERE subject=? AND hour>=? AND hour<? AND ready IN(7,8,9)',
+            )
+            .all<{ hour: number }>(subject, from, to)
+        ).map((r) => r.hour),
+      );
+      for (const step of [HOUR, pair]) {
+        const output: Tile[] = [];
+        for (const parent of step === HOUR ? accepted : parents) {
+          const cells: DirectoryQuarter[] = [];
+          for (let at = parent; at < parent + step; at += q) {
+            const c = children.get(at);
+            if (c) cells.push(c);
+            else if (c === undefined && known.has(floorHour(at))) cells.push(emptyQuarter);
+          }
+          if (cells.length === step / q) output.push({ start: parent, cells: mergeTiles(cells) });
+        }
+        await write(step, output);
+      }
+      // The completed hour receipt proves absent child keys empty. Keep sparse
+      // histories sparse on disk as well as on the wire.
       await db
         .prepare(
-          `UPDATE directory_hours d SET ready=3,cells=r.cells
-      FROM jsonb_to_recordset(?::jsonb) r(hour bigint,cells jsonb)
-      WHERE d.subject=? AND d.hour=r.hour AND d.ready=1`,
+          "DELETE FROM directory_tiles WHERE subject=? AND start>=? AND start<? AND ready=2 AND cells='[]'::jsonb",
         )
-        .run(JSON.stringify(rows), subject);
+        .run(subject, from, to);
+    });
   }
-  async backfill(): Promise<boolean> {
+  private lastDirtySubject = '';
+  async backfill(migrate = true): Promise<boolean> {
     const dirty = await this.db
       .prepare(
-        `SELECT subject,hour FROM directory_hours
-      WHERE ready=0 AND hour<? ORDER BY hour,subject LIMIT 1`,
+        `SELECT subject,hour FROM (
+      (SELECT subject,hour,0 AS cycle FROM directory_hours WHERE ready IN(0,1,8,9) AND subject>?
+        ORDER BY subject,hour DESC LIMIT 1) UNION ALL
+      (SELECT subject,hour,1 AS cycle FROM directory_hours WHERE ready IN(0,1,8,9) AND subject<=?
+        ORDER BY subject,hour DESC LIMIT 1)) x ORDER BY cycle LIMIT 1`,
       )
-      .get<HourKey>(floorHour(Date.now()));
+      .get<HourKey>(this.lastDirtySubject, this.lastDirtySubject);
     if (dirty) {
+      this.lastDirtySubject = dirty.subject;
       await this.build(dirty.subject, dirty.hour, dirty.hour + HOUR);
+      return true;
+    }
+    if (!migrate) return false;
+    const legacy = await this.db
+      .prepare(
+        'SELECT subject,hour FROM directory_hours WHERE ready IN(3,6) ORDER BY hour,subject LIMIT 1',
+      )
+      .get<HourKey>();
+    if (legacy) {
+      await this.build(legacy.subject, legacy.hour, legacy.hour + GROUP * HOUR);
       return true;
     }
     const next = await this.db
@@ -321,26 +398,53 @@ export class DirectoryHours {
       )
       .get<{ id: string; cursor: number }>();
     if (!next) return false;
-    const row = await this.db
-      .prepare(
-        `SELECT LEAST(
+    const work = await this.db.transaction(async () => {
+      await this.db
+        .prepare('SELECT pg_advisory_xact_lock(hashtextextended(?::text,864034))')
+        .get(next.id);
+      const current = await this.db
+        .prepare(
+          'SELECT COALESCE(p.next_hour,0) AS cursor FROM subjects s LEFT JOIN directory_hour_progress p ON p.subject=s.id WHERE s.id=?',
+        )
+        .get<{ cursor: number }>(next.id);
+      if (current?.cursor !== next.cursor) return;
+      const row = await this.db
+        .prepare(
+          `SELECT LEAST(
       (SELECT minute FROM coverage_minutes WHERE subject=$1 AND minute>=$2 ORDER BY minute LIMIT 1),
       (SELECT GREATEST(start,$2) FROM status_intervals WHERE subject=$1 AND "end">$2 ORDER BY "end",start LIMIT 1)
-    ) AS at`,
-      )
-      .get<{ at: number | null }>(next.id, next.cursor);
-    let cursor = -1;
-    if (row?.at != null) {
-      const from = floorHour(row.at);
-      cursor = Math.min(from + GROUP * HOUR, Math.max(from + HOUR, floorHour(Date.now()) + HOUR));
-      await this.build(next.id, from, cursor);
-    }
-    await this.db
-      .prepare(
-        `INSERT INTO directory_hour_progress(subject,next_hour) SELECT id,?::bigint FROM subjects WHERE id=?
-      ON CONFLICT(subject) DO UPDATE SET next_hour=EXCLUDED.next_hour`,
-      )
-      .run(cursor, next.id);
+    ) AS at,
+      GREATEST((SELECT minute+60000 FROM coverage_minutes WHERE subject=$1 ORDER BY minute DESC LIMIT 1),
+        (SELECT "end" FROM status_intervals WHERE subject=$1 ORDER BY "end" DESC LIMIT 1)) AS through`,
+        )
+        .get<{ at: number | null; through: number | null }>(next.id, next.cursor);
+      let cursor = -1;
+      let from: number | undefined;
+      if (row?.at != null) {
+        from = floorHour(row.at);
+        cursor = Math.min(
+          from + GROUP * HOUR,
+          Math.max(from + HOUR, floorHour(Date.now()) + HOUR),
+          Math.max(from + HOUR, Math.ceil((row.through ?? from + HOUR) / HOUR) * HOUR),
+        );
+        // Make the work durable before advancing the scan. A crash or a write
+        // that rewinds the frontier cannot lose an unbuilt historical window.
+        await this.db
+          .prepare(
+            `INSERT INTO directory_hours(subject,hour,ready)
+        SELECT ?::text,tick,6 FROM generate_series(?::bigint,?::bigint-1,3600000) tick ON CONFLICT DO NOTHING`,
+          )
+          .run(next.id, from, cursor);
+      }
+      await this.db
+        .prepare(
+          `INSERT INTO directory_hour_progress(subject,next_hour) SELECT id,?::bigint FROM subjects WHERE id=?
+      ON CONFLICT(subject) DO UPDATE SET next_hour=EXCLUDED.next_hour WHERE directory_hour_progress.next_hour=?::bigint`,
+        )
+        .run(cursor, next.id, next.cursor);
+      return from === undefined ? undefined : { from, to: cursor };
+    });
+    if (work) await this.build(next.id, work.from, work.to);
     return true;
   }
 }

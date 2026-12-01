@@ -1,3 +1,5 @@
+import type { DirectoryStepMs } from '@st-vault/api-schema';
+import { retainKnownRanges } from './track-preview';
 import { syncReadFailure } from '../../shared/lib/sync';
 import { coversWindow, type TrackData } from './track-data';
 export interface TrackPlan {
@@ -5,6 +7,7 @@ export interface TrackPlan {
   fromMs: number;
   toMs: number;
   buckets: number;
+  stepMs?: DirectoryStepMs;
   revision: number;
   paused?: boolean;
 }
@@ -27,13 +30,16 @@ interface Flight {
   invalidated: Set<string>;
 }
 const scope = (plan: TrackPlan): string =>
-  `${plan.fromMs}:${plan.toMs}:${plan.buckets}:${plan.revision}`;
+  `${plan.fromMs}:${plan.toMs}:${plan.buckets}:${plan.stepMs ?? 0}:${plan.revision}`;
 const cacheKey = (id: string, plan: TrackPlan): string =>
-  `${id}:${plan.fromMs}:${plan.toMs}:${plan.buckets}`;
+  `${id}:${plan.fromMs}:${plan.toMs}:${plan.buckets}:${plan.stepMs ?? 0}`;
 /** Scrolling changes priority, not ownership of a useful in-flight metadata batch. */
 export class TrackLoader {
   private readonly entries = new Map<string, Entry>();
-  private readonly resolved = new Map<string, { from: number; to: number; key?: string }>();
+  private readonly resolved = new Map<
+    string,
+    { from: number; to: number; key?: string; preview?: TrackData }
+  >();
   private readonly failures = new Map<
     string,
     { scope: string; order: number; retryAt: number; attempts: number; transient: boolean }
@@ -56,12 +62,14 @@ export class TrackLoader {
   get(id: string, from: number, to: number): TrackData | undefined {
     const cached = this.resolved.get(id);
     if (cached?.from === from && cached.to === to)
-      return cached.key ? this.entries.get(cached.key)?.data : undefined;
+      return cached.preview ?? (cached.key ? this.entries.get(cached.key)?.data : undefined);
     let key: string | undefined,
       rank = 0;
+    const matching: Entry[] = [];
     for (const [candidate, entry] of this.entries) {
       const coverage = entry.data.coverage;
       if (coverage.subjectId !== id || coverage.fromMs >= to || coverage.toMs <= from) continue;
+      matching.push(entry);
       const priority =
         coverage.fromMs === from && coverage.toMs === to
           ? 3
@@ -73,10 +81,32 @@ export class TrackLoader {
         rank = priority;
       }
     }
-    this.resolved.set(id, { from, to, key });
+    let preview: TrackData | undefined;
+    if (rank === 1 && matching.length > 1) {
+      const sources = matching.sort((a, b) => b.order - a.order).map((entry) => entry.data);
+      const fromMs = Math.max(from, Math.min(...sources.map((d) => d.coverage.fromMs)));
+      const toMs = Math.min(to, Math.max(...sources.map((d) => d.coverage.toMs)));
+      preview = retainKnownRanges(
+        {
+          coverage: { subjectId: id, fromMs, toMs, revision: 0, unlocatedCount: 0, buckets: [] },
+          pendingRanges: [{ fromMs, toMs }],
+          bands: [],
+        },
+        sources,
+      );
+    }
+    this.resolved.set(id, { from, to, key, preview });
     while (this.resolved.size > this.limit)
       this.resolved.delete(this.resolved.keys().next().value!);
-    return key ? this.entries.get(key)?.data : undefined;
+    return preview ?? (key ? this.entries.get(key)?.data : undefined);
+  }
+  published(id: string): { data: TrackData; plan: TrackPlan } | undefined {
+    const plan = this.plan;
+    if (!plan) return;
+    const entry = this.entries.get(cacheKey(id, plan));
+    return entry?.scope === scope(plan) && !entry.pendingMs
+      ? { data: entry.data, plan }
+      : undefined;
   }
   getVisible(
     ids: readonly string[],
@@ -121,6 +151,7 @@ export class TrackLoader {
         previous.fromMs !== plan.fromMs ||
         previous.toMs !== plan.toMs ||
         previous.buckets !== plan.buckets ||
+        previous.stepMs !== plan.stepMs ||
         flight.ids.every((id) => !wanted.has(id))
       ) {
         flight.controller.abort();
@@ -132,16 +163,27 @@ export class TrackLoader {
   pause(): void {
     if (this.plan && !this.plan.paused) this.update({ ...this.plan, paused: true });
   }
-  invalidate(ids: readonly string[], window?: { fromMs: number; toMs: number }): void {
-    const intersects = (scope: { fromMs: number; toMs: number }) =>
-      !window || (window.fromMs < scope.toMs && window.toMs > scope.fromMs);
+  invalidate(
+    ids: readonly string[],
+    window?: { fromMs: number; toMs: number },
+    ranges?: readonly { subjectId: string; fromMs: number; toMs: number }[],
+  ): void {
+    const intersects = (id: string, region: { fromMs: number; toMs: number }) => {
+      const precise = ranges?.filter((r) => r.subjectId === id);
+      const overlaps = (r: { fromMs: number; toMs: number }) =>
+        r.fromMs < region.toMs && r.toMs > region.fromMs;
+      return precise?.length ? precise.some(overlaps) : !window || overlaps(window);
+    };
     const subjects = new Set(ids);
     for (const entry of this.entries.values())
-      if (intersects(entry.data.coverage) && subjects.has(entry.data.coverage.subjectId))
+      if (
+        subjects.has(entry.data.coverage.subjectId) &&
+        intersects(entry.data.coverage.subjectId, entry.data.coverage)
+      )
         entry.scope = '';
     for (const flight of this.running)
       for (const id of flight.ids)
-        if (intersects(flight.plan) && subjects.has(id)) flight.invalidated.add(id);
+        if (subjects.has(id) && intersects(id, flight.plan)) flight.invalidated.add(id);
     for (const id of subjects) if (!this.failures.get(id)?.transient) this.failures.delete(id);
     this.start();
   }
@@ -174,7 +216,7 @@ export class TrackLoader {
         ),
       incomplete = (id: string): boolean => {
         const entry = this.entries.get(cacheKey(id, plan));
-        return entry?.scope !== key || !!entry.data.pendingRanges?.length;
+        return entry?.scope !== key || entry.pendingMs > 0;
       },
       needs = (id: string): boolean => incomplete(id) && Date.now() >= retryAt(id) && !pending(id);
     const wanted = [...new Set(plan.visible)].slice(0, this.limit);
@@ -209,16 +251,28 @@ export class TrackLoader {
           if (this.superseded(row.subjectId, plan, current.order)) continue;
           const previous = this.entries.get(rowKey);
           const pendingMs =
-            row.data.pendingRanges?.reduce((sum, range) => sum + range.toMs - range.fromMs, 0) ?? 0;
+            (row.data.refreshRanges ?? row.data.pendingRanges)?.reduce(
+              (sum, range) => sum + range.toMs - range.fromMs,
+              0,
+            ) ?? 0;
           const stalled =
             previous?.scope === key && previous.pendingMs > 0 && pendingMs >= previous.pendingMs;
           const pendingDelay = pendingMs
             ? Math.min(5000, stalled ? previous.pendingDelay * 2 : 300)
             : 0;
+          const display = pendingMs
+            ? retainKnownRanges(
+                row.data,
+                [...this.entries.values()]
+                  .filter((entry) => entry.data.coverage.subjectId === row.subjectId)
+                  .sort((a, b) => b.order - a.order)
+                  .map((entry) => entry.data),
+              )
+            : row.data;
           this.entries.delete(rowKey);
           // Keep usable data until the next read covers the newer observation.
           this.entries.set(rowKey, {
-            data: row.data,
+            data: display,
             pendingMs,
             pendingDelay,
             pendingRetryAt: pendingDelay ? Date.now() + pendingDelay : 0,

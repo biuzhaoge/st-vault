@@ -18,5 +18,6 @@ export interface SyncChange {
   /** Applies to the timeline topic only. An omitted scope invalidates the entire topic. */
   timelineSubjectIds?: readonly string[];
   timelineWindow?: { fromMs: number; toMs: number };
+  timelineRanges?: readonly { subjectId: string; fromMs: number; toMs: number }[];
   calendarChanged?: boolean;
 }

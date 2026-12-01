@@ -7,6 +7,7 @@ interface TrackCoverage extends CoverageResponse {
 }
 export interface TrackData {
   pendingRanges?: MediaTimeRange[];
+  refreshRanges?: MediaTimeRange[];
   coverage: TrackCoverage;
   bands: StatusBand[];
 }
@@ -17,6 +18,7 @@ export interface WorkbenchResponse {
   rows: {
     subjectId: string;
     pendingRanges?: MediaTimeRange[];
+    refreshRanges?: MediaTimeRange[];
     coverage: TrackCoverage;
     status: StatusHistoryResponse;
   }[];
@@ -24,6 +26,7 @@ export interface WorkbenchResponse {
 /** Both timeline scales consume the same bounded read model. */
 export function trackData(row: WorkbenchResponse['rows'][number], overview = false): TrackData {
   return {
+    ...(row.refreshRanges?.length ? { refreshRanges: row.refreshRanges } : {}),
     ...(row.pendingRanges?.length ? { pendingRanges: row.pendingRanges } : {}),
     coverage: row.coverage,
     bands: statusBands(row.status.buckets, overview),

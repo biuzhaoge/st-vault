@@ -1,3 +1,4 @@
+import { useReducedMotion } from '../../design/use-reduced-motion';
 import { tr } from '../../shared/lib/i18n';
 import type { PublicStatus } from '@st-vault/api-schema';
 import { statusBands } from './status-bands';
@@ -8,7 +9,7 @@ import { formatDateTime } from './timeline';
 import { fullCalendar, type TimelineScale } from './archive-calendar';
 import type { ViewWindow } from './range-control';
 import './timeline.css';
-import { memo, useId, useMemo, useRef, type ReactNode, type Ref } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLayoutMotion } from '../../design/use-layout-motion';
 import {
@@ -23,33 +24,92 @@ const STATUS_NAMES: Record<PublicStatus, string> = {
   OFFLINE: '离线',
   UNKNOWN: '未知',
 };
+/** Every visible gap samples the same animated coordinates, including disjoint gaps. */
+export function TrackSweep({ id }: { id: string }) {
+  const paint = useRef<SVGLinearGradientElement>(null);
+  const reduced = useReducedMotion();
+  useEffect(() => {
+    const gradient = paint.current;
+    if (!gradient || reduced) return;
+    // Cross-SVG paint servers may suspend SMIL when their definition has no painted
+    // area. Advance one shared gradient, only while visible unknown intervals exist.
+    const origin = performance.now();
+    let frame = 0,
+      previous = -Infinity;
+    const advance = (now: number) => {
+      if (now - previous >= 32) {
+        gradient.setAttribute(
+          'gradientTransform',
+          `translate(${(((now - origin) % 1350) / 1350) * 145} 0)`,
+        );
+        previous = now;
+      }
+      frame = requestAnimationFrame(advance);
+    };
+    frame = requestAnimationFrame(advance);
+    return () => cancelAnimationFrame(frame);
+  }, [reduced]);
+  return (
+    <svg width="1" height="1" aria-hidden="true" className="track-sweep-definition">
+      <defs>
+        <linearGradient
+          ref={paint}
+          gradientTransform="translate(0 0)"
+          id={id}
+          gradientUnits="userSpaceOnUse"
+          x1="-45"
+          x2="0"
+          y1="0"
+          y2="0"
+        >
+          <stop offset="0" stopColor="white" stopOpacity="0" />
+          <stop offset=".5" stopColor="white" stopOpacity=".24" />
+          <stop offset="1" stopColor="white" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+}
 export function TrackLoading({
   cached,
   pendingRanges,
   scale,
+  sweepId,
 }: {
   cached?: ViewWindow;
   pendingRanges?: ViewWindow[];
   scale: TimelineScale;
+  sweepId: string;
 }) {
-  if (!cached) return <span className="track-loading" aria-hidden="true" />;
-  const gaps = [
-    [0, Math.min(1, scale.position(cached.fromMs))],
-    [Math.max(0, scale.position(cached.toMs)), 1],
-    ...(pendingRanges ?? []).map(({ fromMs, toMs }) => [
-      Math.max(0, scale.position(fromMs)),
-      Math.min(1, scale.position(toMs)),
-    ]),
-  ];
-  return gaps.map(([left, right], edge) =>
-    right > left ? (
-      <span
-        key={edge}
-        className="track-loading"
-        aria-hidden="true"
-        style={{ left: `${left * 100}%`, right: `${(1 - right) * 100}%` }}
-      />
-    ) : null,
+  const gaps = cached
+    ? [
+        [0, Math.min(1, scale.position(cached.fromMs))],
+        ...(pendingRanges ?? []).map((r) => [
+          Math.max(0, scale.position(r.fromMs)),
+          Math.min(1, scale.position(r.toMs)),
+        ]),
+        [Math.max(0, scale.position(cached.toMs)), 1],
+      ].filter(([lo, hi]) => hi > lo)
+    : [[0, 1]];
+  if (!gaps.length) return null;
+  return (
+    <svg
+      aria-hidden="true"
+      className="track-loading-surface"
+      viewBox="0 0 100 1"
+      preserveAspectRatio="none"
+    >
+      {gaps.map(([lo, hi]) => (
+        <rect
+          key={lo}
+          x={100 * lo}
+          width={100 * (hi - lo)}
+          height="1"
+          className="track-loading"
+          fill={`url(#${sweepId})`}
+        />
+      ))}
+    </svg>
   );
 }
 export function TimelineRails({
@@ -94,7 +154,7 @@ export const TimelineBands = memo(function TimelineBands({
   useTranslation();
   const sheenId = useId();
   const root = useRef<HTMLDivElement>(null);
-  const deletions = useDeletionProjections();
+  const deletions = useDeletionProjections(data?.coverage.subjectId ?? null);
   const holes = useMemo(
     () =>
       deletions

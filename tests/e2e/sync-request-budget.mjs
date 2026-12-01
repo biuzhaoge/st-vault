@@ -73,7 +73,11 @@ try {
   const ready = page.waitForResponse(async (response) => {
     if (path(response.url()) !== '/api/workbench' || !response.ok()) return false;
     const { rows } = await response.json();
-    return rows.length === 1 && rows[0].subjectId === visible && !rows[0].pendingRanges?.length;
+    return (
+      rows.length === 1 &&
+      rows[0].subjectId === visible &&
+      !(rows[0].refreshRanges ?? rows[0].pendingRanges)?.length
+    );
   });
   await fixture.renewPublicObservation(visible);
   await ready;
@@ -92,10 +96,10 @@ try {
         rows.map((row) => row.subjectId),
         [visible],
       );
-      return !!rows[0].pendingRanges?.length;
+      return !!(rows[0].refreshRanges ?? rows[0].pendingRanges)?.length;
     }),
   );
-  // A renewal dirties its materialized hour. Every extra read must follow a cold response.
+  // Every extra read must follow a cold or stale tile that explicitly requests refreshing.
   assert.deepEqual(
     states,
     states.map((_, i) => i < states.length - 1),
