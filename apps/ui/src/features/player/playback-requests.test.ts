@@ -56,6 +56,7 @@ it('retains the explicit unit and recovery gap policy for a deleted archive targ
   expect(sentBody(0)).toEqual({
     subjectId: subject.id,
     targetUtcMs: 199,
+    windowMs: 120000,
     fromMs: 100,
     toMs: 200,
     unitId: 'u',

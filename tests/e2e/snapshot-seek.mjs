@@ -264,11 +264,19 @@ try {
       document.querySelectorAll('video').length === 1 && video?.readyState >= 2 && !video.paused
     );
   });
-  // Each manifest starts at its requested segment, not at the selection's
-  // beginning. Cross its real end into page 3 instead of treating media 0 as UTC page 1.
-  await page.locator('video[data-media-slot="active"]').evaluate(async (video) => {
+  // The two-minute startup lease here contains two short media fragments.
+  // Follow its real handover, then drive the continuation across the page boundary.
+  const starter = await page.locator('video[data-media-slot="active"]').elementHandle();
+  await starter.evaluate(async (video) => {
     video.currentTime = Math.max(0, video.duration - 0.15);
     await video.play();
+  });
+  await page.waitForFunction((previous) => {
+    const video = document.querySelector('video[data-media-slot="active"]');
+    return video && video !== previous && video.readyState >= 2 && !video.paused;
+  }, starter);
+  await page.locator('video[data-media-slot="active"]').evaluate((video) => {
+    video.playbackRate = 8;
   });
   await page.waitForFunction(() =>
     /^3\s*\/\s*[3-9]/.test(document.querySelector('.snapshot-pages output')?.textContent ?? ''),

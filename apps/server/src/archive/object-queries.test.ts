@@ -27,6 +27,8 @@ async function fixture() {
 it('drives each media batch from requested IDs instead of scanning the live object population', async () => {
   const db = await fixture();
   try {
+    await db.exec(`INSERT INTO segments SELECT id,0,0 FROM objects;
+      UPDATE objects SET kind='seg'; ANALYZE segments; ANALYZE objects`);
     for (const size of [2, 8, 32, 64, 600]) {
       const ids = Array.from({ length: size }, (_, i) => String(i).padStart(8, '0'));
       const plan = planNodes(
@@ -40,6 +42,11 @@ it('drives each media batch from requested IDs instead of scanning the live obje
             node['Index Cond']?.includes('id ='),
         ),
       ).toBe(true);
+      expect(
+        plan.some(
+          (node) => node['Relation Name'] === 'segments' && node['Node Type'] === 'Seq Scan',
+        ),
+      ).toBe(false);
       expect(plan.some((node) => node['Index Name'] === 'object_verify')).toBe(false);
       expect((await db.prepare(hasMediaSql).get(JSON.stringify(ids)))!.count).toBe(size);
     }

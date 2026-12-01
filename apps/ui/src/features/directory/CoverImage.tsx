@@ -25,6 +25,7 @@ export function CoverImage({
   current.current = image;
   const blob = image.src === src ? image.blob : null;
   const cover = useRef<HTMLImageElement>(null);
+  const previous = useRef({ src, status });
   const [loading, setLoading] = useState(!blob),
     [message, setMessage] = useState('');
   // The cache keeps bytes across virtual unmounts. Each committed view owns a
@@ -37,6 +38,10 @@ export function CoverImage({
   }, [src, blob]);
   useEffect(() => {
     const controller = new AbortController();
+    const transition = previous.current.src === src && previous.current.status !== status;
+    previous.current = { src, status };
+    const live = variant === 'cover' && (status === 'PUBLIC' || status === 'PRIVATE');
+    const maxAge = transition ? 0 : live ? getSyncIntervalMs() : 300000;
     let candidate = '',
       retry: number | undefined;
     setLoading(true);
@@ -44,7 +49,7 @@ export function CoverImage({
     const load = async (attempt = 0): Promise<void> => {
       let decoding: Blob | undefined;
       try {
-        const blob = await coverImages.load(src, controller.signal, priority, getSyncIntervalMs());
+        const blob = await coverImages.load(src, controller.signal, priority, maxAge);
         if (controller.signal.aborted) return;
         if (current.current.src === src && current.current.blob === blob) {
           setLoading(false);

@@ -102,12 +102,7 @@ export class TrackLoader {
   update(plan: TrackPlan): void {
     if (this.closed) return;
     this.plan = plan;
-    if (plan.paused) {
-      clearTimeout(this.retry);
-      for (const flight of this.running) flight.controller.abort();
-      this.running.clear();
-      return;
-    }
+    if (plan.paused) clearTimeout(this.retry);
     const wanted = new Set(plan.visible);
     // View ownership, rather than React render frequency, determines retention.
     for (const id of wanted) {
@@ -137,12 +132,16 @@ export class TrackLoader {
   pause(): void {
     if (this.plan && !this.plan.paused) this.update({ ...this.plan, paused: true });
   }
-  invalidate(ids: readonly string[]): void {
+  invalidate(ids: readonly string[], window?: { fromMs: number; toMs: number }): void {
+    const intersects = (scope: { fromMs: number; toMs: number }) =>
+      !window || (window.fromMs < scope.toMs && window.toMs > scope.fromMs);
     const subjects = new Set(ids);
     for (const entry of this.entries.values())
-      if (subjects.has(entry.data.coverage.subjectId)) entry.scope = '';
+      if (intersects(entry.data.coverage) && subjects.has(entry.data.coverage.subjectId))
+        entry.scope = '';
     for (const flight of this.running)
-      for (const id of flight.ids) if (subjects.has(id)) flight.invalidated.add(id);
+      for (const id of flight.ids)
+        if (intersects(flight.plan) && subjects.has(id)) flight.invalidated.add(id);
     for (const id of subjects) if (!this.failures.get(id)?.transient) this.failures.delete(id);
     this.start();
   }
@@ -166,7 +165,9 @@ export class TrackLoader {
         return failure && (failure.transient || failure.scope === key) ? failure.retryAt : 0;
       },
       pending = (id: string): boolean =>
-        [...this.running].some((flight) => scope(flight.plan) === key && flight.ids.includes(id)),
+        [...this.running].some(
+          (flight) => cacheKey(id, flight.plan) === cacheKey(id, plan) && flight.ids.includes(id),
+        ),
       needs = (id: string): boolean =>
         this.entries.get(cacheKey(id, plan))?.scope !== key &&
         Date.now() >= retryAt(id) &&

@@ -94,7 +94,7 @@ docker run -d --name st-vault --restart unless-stopped \
 
 - **端口**。如有冲突，将 `10002:10002` 左侧改为其他端口，例如 `10003:10002`。
 - **存储位置**。`data` 保存配置、凭据和 `postgres` 数据库目录，`media` 保存录像和可迁移媒体库。可按需修改两个目录的宿主机路径。PostgreSQL 要求本机文件系统。Windows Docker Desktop 请把 `data` 放在 WSL 的 Linux 文件系统，或按维护说明将本地 Docker 卷挂载到 `/data/postgres`。[数据库存储说明](docs/CONTRIBUTING.md#postgresql-存储)
-- **时区与版本**。默认时区是 `Asia/Shanghai`。更换时在 Compose 的 `environment` 中添加 `TZ: America/New_York`，或在 CLI 中加 `-e TZ=America/New_York`。将 `latest` 改为 `0.3.1` 可固定此版本。
+- **时区与版本**。默认时区是 `Asia/Shanghai`。更换时在 Compose 的 `environment` 中添加 `TZ: America/New_York`，或在 CLI 中加 `-e TZ=America/New_York`。将 `latest` 改为 `0.3.2` 可固定此版本。
 - **无录像日期清理**。默认自动清理这类日期的主播状态、历史事件、录像覆盖汇总和完全落在空档内的已结束运行记录。设置 `STV_CLEAN_EMPTY_DAYS=0` 可关闭历史清理并继续在时间线跳过空白日。
 - **使用已有反向代理**。让应用和代理加入同一个 Docker 网络，在代理中连接应用的网络名称或别名及端口 `10002`。仅通过代理访问时可移除 `ports`。
 

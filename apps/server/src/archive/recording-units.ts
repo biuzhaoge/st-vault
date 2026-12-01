@@ -88,13 +88,16 @@ export class RecordingUnits {
         'SELECT * FROM recording_units WHERE subject=? AND closed=0 AND deleted=0 ORDER BY start DESC,id LIMIT 1',
       )
       .get<RecordingUnit>(segment.subjectId);
-    const previousStart = unit?.start ?? start,
+    let previousStart = unit?.start ?? start,
       previousEnd = unit?.end ?? end;
     if (
       unit &&
       (start < unit.last_start || start >= (Math.floor(unit.start / 60000) + 1) * 60000)
     ) {
       await this.db.prepare('UPDATE recording_units SET closed=1 WHERE id=?').run(unit.id);
+      this.changed(segment.subjectId, unit.start, unit.end);
+      previousStart = start;
+      previousEnd = end;
       unit = undefined;
     }
     if (!unit) {

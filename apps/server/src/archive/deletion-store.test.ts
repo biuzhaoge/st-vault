@@ -25,6 +25,8 @@ it('checks confirmed jobs and residual footage for only the requested subject in
         ('visible','stripchat:1',0),('removed','stripchat:1',1),('residual','stripchat:6',1);
       INSERT INTO segments VALUES ('visible',0),('removed',1),('residual',0);
       INSERT INTO unit_segments VALUES ('visible','visible'),('removed','removed'),('residual','residual');
+      ALTER TABLE segments ADD COLUMN start BIGINT DEFAULT 0, ADD COLUMN "end" BIGINT DEFAULT 100;
+      ALTER TABLE recording_units ADD COLUMN start BIGINT DEFAULT 0, ADD COLUMN "end" BIGINT DEFAULT 100;
     `);
     const store = new DeletionStore(db, () => Promise.resolve(0));
     await store.initialize();
@@ -40,13 +42,24 @@ it('checks confirmed jobs and residual footage for only the requested subject in
     const expectPending = async (subject: string, expected: boolean): Promise<void> => {
       statements.mockClear();
       expect(
-        await db.prepare(`SELECT ${pendingDeletionSql} AS pending`).get(subject, subject),
+        await db.prepare(`SELECT ${pendingDeletionSql} AS pending`).get(subject, 0, 100),
         subject,
       ).toEqual({ pending: expected });
       expect(statements, subject).toHaveBeenCalledTimes(1);
     };
     await expectPending('stripchat:1', false);
     for (const id of [2, 3, 4, 5, 6, 7]) await expectPending(`stripchat:${id}`, true);
+    await db.exec(
+      "UPDATE media_deletions SET from_ms=200,to_ms=300 WHERE id IN ('queued','preparing')",
+    );
+    await expectPending('stripchat:3', false);
+    await expectPending('stripchat:2', true);
+    await db.exec(
+      "INSERT INTO recording_units(id,subject,deleted) VALUES('edge','stripchat:3',0); INSERT INTO deletion_units VALUES('queued','edge')",
+    );
+    await expectPending('stripchat:3', true);
+    await db.exec('UPDATE segments SET start=100,"end"=200 WHERE id=\'residual\'');
+    await expectPending('stripchat:6', false);
     await db.exec("UPDATE segments SET deleted=1 WHERE id='residual'");
     await expectPending('stripchat:6', false);
   } finally {

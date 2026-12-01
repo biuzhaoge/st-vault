@@ -32,6 +32,7 @@ export class MutationOutcomeUnknown extends Error {
 }
 
 interface RequestOptions extends RequestInit {
+  retryReads?: boolean;
   /** Rebuildable playback leases retain their transport errors for bounded retries. */
   operation?: 'mutation' | 'session';
 }
@@ -51,7 +52,7 @@ function waitForRetry(milliseconds: number, signal: AbortSignal): Promise<void> 
   });
 }
 export async function request<T>(path: string, init?: RequestOptions): Promise<T> {
-  const { operation = 'mutation', ...options } = init ?? {};
+  const { operation = 'mutation', retryReads = true, ...options } = init ?? {};
   const read = ['GET', 'HEAD'].includes(init?.method?.toUpperCase() ?? 'GET');
   if (init?.signal?.aborted) throw init.signal.reason;
   const controller = new AbortController();
@@ -99,7 +100,8 @@ export async function request<T>(path: string, init?: RequestOptions): Promise<T
             (error.status === 429 || (error.status === 503 && error.message === 'archive_busy')));
         if (read && transient && error instanceof ApiError)
           notBeforeMs = Math.max(notBeforeMs, error.notBeforeMs);
-        if (!read || !transient || attempt >= 2 || controller.signal.aborted) throw error;
+        if (!read || !retryReads || !transient || attempt >= 2 || controller.signal.aborted)
+          throw error;
         // All attempts and their wait share the original deadline. A long
         // Retry-After is interrupted by that budget, never shortened to retry early.
         await waitForRetry(

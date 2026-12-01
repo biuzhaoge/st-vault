@@ -42,7 +42,7 @@ import { registerLive } from './live.js';
 import { registerEvents } from './events.js';
 import { registerAccountAvatar } from './account-avatar.js';
 import { createSyncHub } from './sync.js';
-import { createSyncState } from './sync-state.js';
+import { accountFingerprint, createSyncState } from './sync-state.js';
 import { registerWorkbench } from './workbench.js';
 import { getExecutionPolicy } from '../runtime/execution-policy.js';
 import { registerPersonal } from './personal.js';
@@ -229,9 +229,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const detachMedia = archive.subscribeMedia?.((change) => {
     if (syncState.affectsDirectory(change)) sync.invalidate('subjects');
   });
-  const detachAccount = accountSync.subscribe?.((topic) =>
-    sync.notify(topic === 'subjects' ? topic : ['account', 'system']),
-  );
+  let lastAccount = accountFingerprint(accountSync.status());
+  const detachAccount = accountSync.subscribe?.((topic) => {
+    if (topic === 'subjects') sync.notify(topic);
+    const next = accountFingerprint(accountSync.status());
+    if (next !== lastAccount) {
+      lastAccount = next;
+      sync.notify(['account', 'system']);
+    }
+  });
   const detachPlayback = live.subscribe?.(() => sync.notify('playback'));
   const detachNetwork = options.network?.subscribe(() => sync.notify('system'));
   app.addHook('onClose', (_instance, done) => {
@@ -525,7 +531,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   registerEvents(app, archive);
   app.get('/api/archive-calendar', async (_request, reply) => {
     reply.header('cache-control', 'private, no-store');
-    return { emptyDays: (await archive.emptyRecordingDays?.()) ?? [] };
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once('close', cancel);
+    try {
+      return {
+        emptyDays: (await archive.emptyRecordingDays?.(undefined, controller.signal)) ?? [],
+      };
+    } finally {
+      reply.raw.removeListener('close', cancel);
+    }
   });
   const execution = getExecutionPolicy();
   registerWorkbench(app, archive, {

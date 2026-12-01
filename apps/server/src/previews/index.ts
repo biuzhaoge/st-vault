@@ -60,7 +60,9 @@ export interface PreviewOptions {
     | 'snapshotUnit'
     | 'unitSource'
   > &
-    Partial<Pick<ArchivePort, 'getSetting' | 'setSetting' | 'withBackgroundReads'>>;
+    Partial<
+      Pick<ArchivePort, 'getSetting' | 'setSetting' | 'withBackgroundReads' | 'foregroundBusy'>
+    >;
   fetch?: typeof globalThis.fetch;
   ffmpegPath?: string;
   decoder?: SnapshotDecoder;

@@ -19,12 +19,19 @@ export const activeDeletionStates = `'preparing',${reclaimingDeletionStates}`;
 export const unfinishedDeletionStates = `'waiting',${activeDeletionStates}`;
 export const deletionItemStates = `'waiting',${reclaimingDeletionStates}`;
 /** Skip the residual-footage probe when a confirmed deletion already hides media. */
-export const pendingDeletionSql = `CASE WHEN EXISTS(
-  SELECT 1 FROM media_deletions WHERE subject=? AND state IN (${unfinishedDeletionStates})
+export const pendingDeletionSql = `(WITH bounds AS (
+  SELECT ?::text AS subject, ?::double precision AS lo, ?::double precision AS hi
+) SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM media_deletions d WHERE d.subject=b.subject AND d.state IN (${unfinishedDeletionStates})
+  AND (d.state IN ('preparing','waiting') OR d.from_ms IS NULL OR d.to_ms IS NULL OR d.to_ms<=d.from_ms
+    OR (d.from_ms<b.hi AND d.to_ms>b.lo)
+    OR EXISTS(SELECT 1 FROM deletion_units x JOIN recording_units u ON u.id=x.unit
+      WHERE x.job=d.id AND u.subject=b.subject AND u.start<b.hi AND u."end">b.lo))
 ) THEN TRUE ELSE EXISTS(
-  SELECT 1 FROM recording_units u WHERE u.subject=? AND u.deleted=1
-  AND EXISTS(SELECT 1 FROM unit_segments m JOIN segments s ON s.id=m.segment WHERE m.unit=u.id AND s.deleted=0)
-) END`;
+  SELECT 1 FROM recording_units u WHERE u.subject=b.subject AND u.deleted=1
+  AND EXISTS(SELECT 1 FROM unit_segments m JOIN segments s ON s.id=m.segment
+    WHERE m.unit=u.id AND s.deleted=0 AND s.start<b.hi AND s."end">b.lo)
+) END FROM bounds b)`;
 /** Plans are frozen in indexed rows. Neither RPC nor the executor loads the full file set. */
 export class DeletionStore {
   private readonly db: SqlDatabase;

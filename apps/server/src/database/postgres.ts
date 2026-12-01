@@ -19,6 +19,7 @@ interface TransactionContext {
   signal?: AbortSignal;
   requestId?: string;
   committed: (() => void)[];
+  readTail?: Promise<void>;
 }
 interface DatabaseOptions {
   connection: PoolConfig;
@@ -45,6 +46,7 @@ interface DatabaseOptions {
 export class Postgres {
   private readonly pools: Record<DatabaseLane, Pool | undefined>;
   private readonly snapshots: Pool | undefined;
+  private readonly cancellation: Pool;
   private readonly context = new AsyncLocalStorage<TransactionContext>();
   private readonly lane = new AsyncLocalStorage<DatabaseLane>();
   private readonly capacities = new Map<Pool, number>();
@@ -91,6 +93,8 @@ export class Postgres {
     this.snapshots = snapshots ? pool('snapshot', snapshots) : undefined;
     if (playback) this.pools.playback = pool('playback', playback);
     if (writer) this.pools.writer = pool('writer', writer);
+    // Open on demand, independently of the potentially saturated read pool.
+    this.cancellation = pool('interactive', 1);
   }
   /** Execution priority follows the entire read handler, including bare statements. */
   inLane<T>(lane: DatabaseLane, action: () => Promise<T>): Promise<T> {
@@ -159,11 +163,43 @@ export class Postgres {
     values: unknown[],
     lane: DatabaseLane,
     requestId?: string,
+    signal?: AbortSignal,
   ): Promise<QueryResult<Row>> {
     const started = performance.now();
+    let finished = false;
+    let cancellation: Promise<void> | undefined;
+    const cancel = () => {
+      const pid: unknown = Reflect.get(client, 'processID');
+      if (!Number.isSafeInteger(pid)) return;
+      cancellation = this.cancellation
+        .connect()
+        .then(async (control) => {
+          try {
+            if (!finished) await control.query('SELECT pg_cancel_backend($1)', [pid]);
+          } finally {
+            control.release();
+          }
+        })
+        .catch((error: unknown) => {
+          console.warn(
+            'database_read_cancellation_failed',
+            error instanceof Error ? error.name : 'unknown',
+          );
+        });
+    };
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', cancel, { once: true });
     try {
       return await client.query<Row>(sql, values);
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
     } finally {
+      finished = true;
+      signal?.removeEventListener('abort', cancel);
+      // Keep ownership through delivery of the cancellation and the subsequent
+      // rollback. A late cancel must never reach a new borrower.
+      if (cancellation) await cancellation;
       const executionMs = performance.now() - started,
         key = 'query:' + lane;
       if (
@@ -199,7 +235,24 @@ export class Postgres {
     if (this.closing && !current) throw Error('DATABASE_CLOSING');
     if (current) {
       current.signal?.throwIfAborted();
-      return this.queryOn<Row>(current.client, sql, [...values], current.lane, current.requestId);
+      const run = () =>
+        this.queryOn<Row>(
+          current.client,
+          sql,
+          [...values],
+          current.lane,
+          current.requestId,
+          current.signal,
+        );
+      if (!current.signal) return run();
+      // pg serializes queries on a client. Keep that queue here so an abort
+      // never sends statements which are still waiting behind the active one.
+      const result = current.readTail ? current.readTail.then(run) : run();
+      current.readTail = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      return result;
     }
     const client = await this.acquire(this.executionPool(lane), lane);
     try {
@@ -250,7 +303,7 @@ export class Postgres {
     let context: TransactionContext | undefined;
     try {
       // pg-pool owns its waiting queue. A cancelled waiter returns a granted
-      // connection unused and a live transaction waits for its issued SQL.
+      // connection unused. A read already in progress owns its backend through rollback.
       signal?.throwIfAborted();
       started = true;
       // Background work cannot hold a recording write indefinitely; callers
@@ -276,6 +329,7 @@ export class Postgres {
         // The callback owns the client only while awaited. Timers and detached
         // promises must not append queries during COMMIT/ROLLBACK or after release.
         context.active = false;
+        await context.readTail;
       }
       signal?.throwIfAborted();
       const commit = await client.query('COMMIT');
@@ -359,7 +413,7 @@ export class Postgres {
   }
   close(): Promise<void> {
     this.closing ??= Promise.all(
-      [...Object.values(this.pools), this.snapshots]
+      [...Object.values(this.pools), this.snapshots, this.cancellation]
         .filter((pool): pool is Pool => pool !== undefined)
         .map((pool) => pool.end()),
     ).then(() => undefined);

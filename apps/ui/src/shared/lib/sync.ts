@@ -7,9 +7,10 @@ import {
 } from '@st-vault/api-schema';
 import { DisplayClock } from './display-clock';
 import { ApiError, ReadRetryError } from './api';
-type Invalidation = Pick<SyncChange, 'timelineSubjectIds'>;
+type Invalidation = Pick<SyncChange, 'timelineSubjectIds' | 'timelineWindow' | 'calendarChanged'>;
 interface RefreshOptions {
   onClock?: boolean;
+  clockIntervalMs?: number;
   readOnMount?: boolean;
   timelineSubjectId?: string;
 }
@@ -157,6 +158,8 @@ export function usePageSync(enabled: boolean, configuredMs = 5000): void {
           const data = JSON.parse((event as MessageEvent<string>).data) as {
             topics?: unknown;
             timelineSubjectIds?: unknown;
+            timelineWindow?: SyncChange['timelineWindow'];
+            calendarChanged?: boolean;
           };
           if (!Array.isArray(data.topics)) return;
           const ids = data.timelineSubjectIds;
@@ -172,6 +175,15 @@ export function usePageSync(enabled: boolean, configuredMs = 5000): void {
             ids.every((id: unknown): id is string => typeof id === 'string')
           )
             detail.timelineSubjectIds = ids;
+          if (
+            detail.timelineSubjectIds &&
+            data.timelineWindow &&
+            Number.isSafeInteger(data.timelineWindow.fromMs) &&
+            Number.isSafeInteger(data.timelineWindow.toMs) &&
+            data.timelineWindow.toMs > data.timelineWindow.fromMs
+          )
+            detail.timelineWindow = data.timelineWindow;
+          if (data.calendarChanged === true) detail.calendarChanged = true;
           window.dispatchEvent(new CustomEvent(EVENT, { detail }));
         } catch (error) {
           console.warn(
@@ -225,7 +237,16 @@ function mergeInvalidations(pending: Invalidation | undefined, next: Invalidatio
   if (!pending) return next;
   if (!pending.timelineSubjectIds || !next.timelineSubjectIds) return {};
   const ids = [...new Set([...pending.timelineSubjectIds, ...next.timelineSubjectIds])];
-  return ids.length <= maxTimelineSubjectIds ? { timelineSubjectIds: ids } : {};
+  if (ids.length > maxTimelineSubjectIds) return {};
+  const a = pending.timelineWindow,
+    b = next.timelineWindow;
+  return {
+    timelineSubjectIds: ids,
+    ...(a && b
+      ? { timelineWindow: { fromMs: Math.min(a.fromMs, b.fromMs), toMs: Math.max(a.toMs, b.toMs) } }
+      : {}),
+    ...(pending.calendarChanged || next.calendarChanged ? { calendarChanged: true } : {}),
+  };
 }
 
 /** Read on opening/resume and shared-clock invalidations; no per-consumer polling timer. */
@@ -234,7 +255,12 @@ export function useSyncRefresh(
   callback: (signal: AbortSignal, invalidation?: Invalidation) => Promise<SyncReadResult>,
   enabled = true,
   scope = '',
-  { onClock = false, readOnMount = true, timelineSubjectId }: RefreshOptions = {},
+  {
+    onClock = false,
+    clockIntervalMs = 0,
+    readOnMount = true,
+    timelineSubjectId,
+  }: RefreshOptions = {},
 ): void {
   const callbackRef = useRef(callback);
   callbackRef.current = callback;
@@ -242,6 +268,7 @@ export function useSyncRefresh(
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
+    let lastReadAt = -Infinity;
     let running = false,
       queued = false,
       pending: Invalidation | undefined,
@@ -259,6 +286,7 @@ export function useSyncRefresh(
       // arriving during it still queue a follow-up, including SSE reconnection.
       window.clearTimeout(scheduled);
       scheduled = undefined;
+      lastReadAt = Date.now();
       const invalidation = pending;
       pending = undefined;
       running = true;
@@ -319,13 +347,23 @@ export function useSyncRefresh(
       const match = change.topics.filter((topic) => subscribed.includes(topic));
       if (!match.length) return;
       const ids =
-        match.length === 1 && match[0] === 'timeline' ? change.timelineSubjectIds : undefined;
+        match.includes('timeline') && match.every((t) => t === 'subjects' || t === 'timeline')
+          ? change.timelineSubjectIds
+          : undefined;
       if (ids?.length && timelineSubjectId && !ids.includes(timelineSubjectId)) return;
-      schedule(ids?.length ? { timelineSubjectIds: ids } : {});
+      schedule(
+        ids?.length
+          ? {
+              timelineSubjectIds: ids,
+              timelineWindow: change.timelineWindow,
+              calendarChanged: change.calendarChanged,
+            }
+          : {},
+      );
     };
     window.addEventListener(EVENT, notice);
     const clock = (): void => {
-      if (onClock || failed) schedule({});
+      if ((onClock && Date.now() - lastReadAt >= clockIntervalMs) || failed) schedule({});
     };
     window.addEventListener(CLOCK, clock);
     // Start foreground scopes at the end of this turn, without the background
@@ -341,5 +379,5 @@ export function useSyncRefresh(
       window.removeEventListener(EVENT, notice);
       window.removeEventListener(CLOCK, clock);
     };
-  }, [key, enabled, scope, onClock, readOnMount, timelineSubjectId]);
+  }, [key, enabled, scope, onClock, clockIntervalMs, readOnMount, timelineSubjectId]);
 }

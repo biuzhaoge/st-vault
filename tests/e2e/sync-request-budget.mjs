@@ -16,22 +16,33 @@ try {
   );
   await page.addInitScript(() => {
     window.timelineChanges = 0;
+    window.clockTicks = 0;
+    window.addEventListener('stv-clock', () => window.clockTicks++);
     window.addEventListener('stv-sync', ({ detail }) => {
       if ((Array.isArray(detail) ? detail : detail.topics).includes('timeline'))
         window.timelineChanges++;
     });
   });
   const path = (url) => new URL(url).pathname;
-  let deletionReads = 0;
+  let deletionReads = 0,
+    systemReads = 0;
   const batches = [];
   page.on('request', (request) => {
     if (path(request.url()) === '/api/media-deletions') deletionReads++;
+    if (path(request.url()) === '/api/system') systemReads++;
     if (path(request.url()) === '/api/workbench')
       batches.push(new URL(request.url()).searchParams.get('ids').split(','));
   });
   const responseFor = (route) =>
     page.waitForResponse((response) => path(response.url()) === route && response.ok());
   const systemRead = () => responseFor('/api/system');
+  const expectQuietClocks = async () => {
+    const before = systemReads;
+    const ticks = await page.evaluate(() => window.clockTicks);
+    await page.waitForFunction((n) => window.clockTicks >= n + 2, ticks);
+    await page.waitForTimeout(150);
+    assert.equal(systemReads, before, 'a closed status panel skips routine clock reads');
+  };
   const refreshSystem = () =>
     page.evaluate(() => window.dispatchEvent(new CustomEvent('stv-sync', { detail: ['system'] })));
   await page.goto(origin);
@@ -39,7 +50,7 @@ try {
   await page.getByLabel('6 位 PIN', { exact: true }).fill('012345');
   assert.deepEqual((await (await initial).json()).deletionJobs, []);
   await page.locator('.track-row').first().waitFor();
-  for (let tick = 0; tick < 2; tick++) await systemRead();
+  await expectQuietClocks();
   assert.equal(deletionReads, 0, 'the system snapshot covers steady-state deletion reads');
 
   const offscreen = 'stripchat:299';
@@ -75,7 +86,7 @@ try {
   await refreshSystem();
   assert.deepEqual((await (await restored).json()).deletionJobs, []);
   const afterRecovery = deletionReads;
-  for (let tick = 0; tick < 2; tick++) await systemRead();
+  await expectQuietClocks();
   assert.equal(deletionReads, afterRecovery, 'recovery returns to a single status read');
   console.log('[qa] Shared deletion inventory, fallback and scoped timeline reads passed');
 } finally {

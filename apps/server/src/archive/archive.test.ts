@@ -653,6 +653,9 @@ describe('independent archive', () => {
       [62000, 70000, 3],
       [60000, 420000, 3],
       [0, 7 * 86400000, 672],
+      [500, 901701, 4],
+      [60000, 1920010, 5],
+      [60001, 600001, 1],
     ]) {
       const result = await a.coverage(subject.id, from, to, buckets);
       for (const bucket of result.buckets) {

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   recordingGapParts,
   recordingLayout,
@@ -236,4 +236,30 @@ it('does not publish a snapshot whose creation was invalidated before it resolve
   await expect(preparing).rejects.toThrow('SNAPSHOT_LAYOUT_STALE');
   await index.close();
   expect(closed).toBe(1);
+});
+
+it('releases the database snapshot and reuses the first page after the cold-build deadline', async () => {
+  const rows = makeRows(80),
+    reader = { page: vi.fn(pageOf(rows)) },
+    close = vi.fn(() => Promise.resolve());
+  const index = new SnapshotLayoutIndex(reader, recordingGapParts, () =>
+    Promise.resolve({ reader, close }),
+  );
+  const window = { fromMs: 0, toMs: 90000 };
+  vi.useFakeTimers();
+  try {
+    expect(await index.prepare('s', window, 'layout')).toBe(true);
+    expect(close).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(20000);
+    index.expire();
+    expect((await index.page('s', window, 'layout', 1, 30)).total).toBe(80);
+    expect(reader.page).toHaveBeenCalledTimes(1);
+    index.invalidate('s', 100000, 110000);
+    expect((await index.page('s', window, 'layout', 2, 30)).total).toBe(80);
+    index.invalidate('s', 4000, 5000, true);
+    await expect(index.page('s', window, 'layout', 1, 30)).rejects.toThrow('SNAPSHOT_LAYOUT_STALE');
+  } finally {
+    await index.close();
+    vi.useRealTimers();
+  }
 });

@@ -72,6 +72,8 @@ export async function removeSubjectLibraryImages(
 /** Canonical library images are addressed directly, never LRU-evicted or recursively indexed. */
 export class LibraryImages {
   private readonly diagnostics = new DerivativeDiagnostics();
+  private readonly reads = new Map<string, { version: string; bytes: Uint8Array }>();
+  private readBytes = 0;
   private readonly writer: AtomicDerivativeWriter;
   private readonly pending = new Set<Promise<boolean>>();
   private readonly budget: MediaBudget;
@@ -110,12 +112,32 @@ export class LibraryImages {
         Date.now() - info.mtimeMs > maxAgeMs
       )
         return null;
+      // Published files are atomically replaced. Validate identity on every hit,
+      // including removal/replacement performed by another library owner.
+      const version = [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':');
+      const previous = this.reads.get(filename);
+      if (previous?.version === version) {
+        this.reads.delete(filename);
+        this.reads.set(filename, previous);
+        return previous.bytes;
+      }
       const file = await open(filename, 'r');
       try {
         const actual = await file.stat();
         if (actual.ino !== info.ino || actual.dev !== info.dev || actual.size !== info.size)
           return null;
-        return await file.readFile();
+        const bytes = await file.readFile();
+        const old = this.reads.get(filename);
+        if (old) this.readBytes -= old.bytes.length;
+        this.reads.delete(filename);
+        this.reads.set(filename, { version, bytes });
+        this.readBytes += bytes.length;
+        while (this.reads.size > 64 || this.readBytes > 4 * 1024 ** 2) {
+          const first = this.reads.keys().next().value!;
+          this.readBytes -= this.reads.get(first)!.bytes.length;
+          this.reads.delete(first);
+        }
+        return bytes;
       } finally {
         await file.close();
       }
@@ -166,6 +188,7 @@ export class LibraryImages {
   async close(): Promise<void> {
     this.closed = true;
     await Promise.all(this.pending);
+    this.reads.clear();
     await this.writer.close();
     this.diagnostics.close();
   }

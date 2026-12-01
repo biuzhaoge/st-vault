@@ -16,6 +16,7 @@ export function registerPreviews(
   previews: PreviewsPort,
   archive: CalendarArchive = {},
 ): void {
+  const validatorsByImage = new WeakMap<Uint8Array, { type: string; etag: string }>();
   const operation = async <T>(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -54,9 +55,14 @@ export function registerPreviews(
         throw error;
       });
       if (!bytes) return reply.code(204).send();
-      const type = previewImageType(bytes);
-      if (!type) throw new PreviewError('preview_failed');
-      const etag = `"${createHash('sha256').update(bytes).digest('hex')}"`;
+      let representation = validatorsByImage.get(bytes);
+      if (!representation) {
+        const type = previewImageType(bytes);
+        if (!type) throw new PreviewError('preview_failed');
+        representation = { type, etag: `"${createHash('sha256').update(bytes).digest('hex')}"` };
+        validatorsByImage.set(bytes, representation);
+      }
+      const { type, etag } = representation;
       reply.header('cache-control', 'private, no-cache').header('etag', etag);
       const validators = request.headers['if-none-match']
         ?.split(',')
@@ -98,10 +104,10 @@ export function registerPreviews(
       })
       .strict()
       .parse(request.query);
-    await archiveWindows(archive, query.from, query.to);
-    if (!previews.snapshotPages) throw new PreviewError('preview_unavailable');
-    return operation(request, reply, (signal) =>
-      previews.snapshotPages!(
+    return operation(request, reply, async (signal) => {
+      await archiveWindows(archive, query.from, query.to, undefined, signal);
+      if (!previews.snapshotPages) throw new PreviewError('preview_unavailable');
+      return previews.snapshotPages(
         id,
         query.at,
         query.page === 'last' ? Number.MAX_SAFE_INTEGER : query.page,
@@ -113,8 +119,8 @@ export function registerPreviews(
         },
         query.follow === '1',
         query.unitId,
-      ),
-    );
+      );
+    });
   });
   app.get('/api/subjects/:id/snapshots/:at.jpg', async (request, reply) => {
     const params = request.params as { id: string; at: string },

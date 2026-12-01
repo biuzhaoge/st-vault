@@ -47,7 +47,11 @@ export function useWorkbenchView(session: SessionInfo | null) {
   useSyncRefresh(
     ['timeline'],
     async (signal, change) => {
-      if (!storageKey || (loadedCalendar && change?.timelineSubjectIds?.length)) return;
+      if (
+        !storageKey ||
+        (loadedCalendar && change?.timelineSubjectIds?.length && !change.calendarChanged)
+      )
+        return;
       try {
         const { emptyDays } = await request<{ emptyDays: MediaTimeRange[] }>(
           '/api/archive-calendar',

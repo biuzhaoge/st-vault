@@ -35,7 +35,7 @@ it('uses one unit visibility rule for every read and skips deleted source candid
       'retired',
     ]);
     await db.exec(
-      "CREATE TABLE deletion_intent_units(unit TEXT,job TEXT);INSERT INTO deletion_intent_units VALUES('retired','pending')",
+      "CREATE TABLE media_deletions(state TEXT);INSERT INTO media_deletions VALUES('waiting');CREATE TABLE deletion_intent_units(unit TEXT,job TEXT);INSERT INTO deletion_intent_units VALUES('retired','pending')",
     );
     await initializeUnitVisibility(db, true);
     const window = { fromMs: 0, toMs: 240000 };

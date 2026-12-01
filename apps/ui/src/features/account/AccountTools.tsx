@@ -97,7 +97,7 @@ export function AccountTools({
       return syncReadFailure(cause, signal);
     }
   }, []);
-  useSyncRefresh(['account'], load);
+  useSyncRefresh(['account'], load, true, open ? 'panel' : '', { onClock: open });
   async function perform(kind: 'connect' | 'disconnect'): Promise<void> {
     if (locked.current) return;
     locked.current = true;

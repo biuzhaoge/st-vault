@@ -1294,6 +1294,20 @@ describe('server integration boundaries', () => {
       nextAtMs: 3700000,
     });
     expect(first.json<{ segments: unknown[] }>().segments).toHaveLength(1);
+    const timeline = vi.spyOn(archive, 'timeline');
+    const startup = await app.inject({
+      method: 'POST',
+      url: '/api/playback',
+      headers: { cookie },
+      payload: { ...payload, windowMs: 120000 },
+    });
+    expect(timeline).toHaveBeenCalledWith('stripchat:42', 60000, 180000, 2000);
+    expect(startup.json()).toMatchObject({
+      rangeFromMs: 60000,
+      rangeToMs: 3760000,
+      nextAtMs: 3700000,
+    });
+    timeline.mockRestore();
     const last = await app.inject({
       method: 'POST',
       url: '/api/playback',

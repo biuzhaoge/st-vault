@@ -356,3 +356,23 @@ it('does not retry a definitive authorization response whose body hits the deadl
   expect(read).toHaveBeenCalledTimes(1);
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+it('paces closed-panel clock reads but processes a system change immediately', async () => {
+  environment();
+  const read = vi.fn(() => Promise.resolve());
+  usePageSync(true);
+  useSyncRefresh(['system'], read, true, '', { onClock: true, clockIntervalMs: 60000 });
+  mount();
+  Stream.current.open();
+  await vi.advanceTimersByTimeAsync(100);
+  for (let i = 0; i < 4; i++) {
+    Stream.current.clock();
+    await vi.advanceTimersByTimeAsync(5000);
+  }
+  expect(read).toHaveBeenCalledTimes(1);
+  Stream.current.dispatchEvent(
+    new MessageEvent('change', { data: JSON.stringify({ topics: ['system'] }) }),
+  );
+  await vi.advanceTimersByTimeAsync(100);
+  expect(read).toHaveBeenCalledTimes(2);
+});

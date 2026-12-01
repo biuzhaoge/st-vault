@@ -2144,3 +2144,18 @@ it('exposes generation separately from maintenance and only completes after publ
   expect(queue.status().running).toBe(false);
   expect(queue.status().lastCompletedAtMs).toBeGreaterThan(0);
 });
+
+it('keeps unclaimed screenshots queued under interactive load and resumes on the next free turn', async () => {
+  let busy = true;
+  const archive = { ...idleArchive(), foregroundBusy: vi.fn(() => busy) };
+  const render = vi.fn((job: SnapshotJob) => Promise.resolve(frame(job)));
+  const { queue } = await fixture({ archive, render });
+  await vi.waitFor(() => expect(archive.foregroundBusy).toHaveBeenCalled());
+  await queue.enqueue(subject, item(9000));
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  expect(render).not.toHaveBeenCalled();
+  expect(queue.status().pending).toBe(1);
+  busy = false;
+  await done(queue);
+  expect(render).toHaveBeenCalledTimes(1);
+});

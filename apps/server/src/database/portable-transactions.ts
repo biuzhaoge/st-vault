@@ -5,7 +5,12 @@ import path from 'node:path';
 import type { Postgres } from './postgres.js';
 import { directory, libraryIdPattern, syncDirectory } from '../library/files.js';
 import { FileLease } from './file-lease.js';
-import { writeCheckpoint, restoreCheckpoint, validCheckpoint } from './portable-checkpoint.js';
+import {
+  checkpointPath,
+  writeCheckpoint,
+  restoreCheckpoint,
+  validCheckpoint,
+} from './portable-checkpoint.js';
 import type { PortableCheckpoint, PortableTable } from './portable-checkpoint.js';
 import type { PoolClient } from 'pg';
 
@@ -35,6 +40,21 @@ interface Options {
     previous?: PortableCheckpoint,
   ) => Promise<void> | void;
 }
+const MiB = 1024 ** 2;
+export function checkpointDue(
+  bytes: number,
+  records: number,
+  snapshotBytes: number,
+  ageMs: number,
+  busy: boolean,
+): boolean {
+  if (!bytes) return false;
+  // Bound recovery even under continuous foreground pressure. For a quiet
+  // library, a handful of journal entries never justifies rewriting gigabytes.
+  if (bytes >= 256 * MiB || records >= 65536) return true;
+  const target = Math.max(64 * MiB, Math.min(192 * MiB, snapshotBytes / 24));
+  return !busy && (bytes >= target || (bytes >= 8 * MiB && ageMs >= 6 * 3600000));
+}
 const HEADER = 48;
 const MAX_RECORD = 16 * 1024 ** 2;
 const identifier = (value: string): string => {
@@ -54,6 +74,7 @@ export class PortableTransactions {
   private readonly checkpointAbort = new AbortController();
   private checkpointFailed = false;
   private baselineVerified = false;
+  private snapshotBytes = 0;
   private checkpointAt = Date.now();
   private checkpointRetryAt = 0;
   private sequence = 0;
@@ -190,6 +211,18 @@ export class PortableTransactions {
       // before publishing the marker, so an interrupted reset is retried on attach.
       if (changed || (!state.recovered && state.sequence > 0)) await journal.resetSequences();
       const base = journal.currentCheckpoint;
+      if (base) {
+        const info = await lstat(checkpointPath(options.mediaRoot, base)).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+            return null;
+          },
+        );
+        if (info?.isFile()) {
+          journal.snapshotBytes = info.size;
+          journal.checkpointAt = Math.min(Date.now(), info.mtimeMs);
+        }
+      }
       journal.baselineVerified =
         !base ||
         ((base.sequence === 0 || base.baselineVerified === true) && (changed || state.recovered));
@@ -589,10 +622,19 @@ export class PortableTransactions {
       !this.poisoned &&
       !this.checkpointWork &&
       Date.now() >= this.checkpointRetryAt &&
-      (!this.currentCheckpoint ||
-        this.checkpointFailed ||
-        this.journalBytes >= 64 * 1024 ** 2 ||
-        (this.journalBytes > 0 && Date.now() - this.checkpointAt >= 300000))
+      (!this.currentCheckpoint || this.checkpointFailed || this.checkpointIsDue())
+    );
+  }
+  private checkpointIsDue(): boolean {
+    if (this.journalBytes < 8 * MiB && this.sequence - this.currentCheckpoint!.sequence < 65536)
+      return false;
+    const { interactive, playback } = this.db.stats();
+    return checkpointDue(
+      this.journalBytes,
+      this.sequence - this.currentCheckpoint!.sequence,
+      this.snapshotBytes,
+      Date.now() - this.checkpointAt,
+      [interactive, playback].some((p) => p.waiting > 0 || p.total > p.idle),
     );
   }
   checkpoint(): Promise<void> {
@@ -666,6 +708,7 @@ export class PortableTransactions {
         tables: [...this.tables.values()],
         signal: this.checkpointAbort.signal,
       });
+      this.snapshotBytes = (await lstat(path.join(this.options.mediaRoot, checkpoint.file))).size;
       if (this.baselineVerified) checkpoint.baselineVerified = true;
       this.checkpointAbort.signal.throwIfAborted();
       await this.options.fault?.('before-checkpoint-publish');

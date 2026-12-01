@@ -17,6 +17,7 @@ import { SqlDatabase } from '../database/sql.js';
 import { initializeBaseSchema } from '../database/catalog-schema.js';
 import { FileLease } from '../database/file-lease.js';
 import { deploymentTimeZone } from '../runtime/time-zone.js';
+import { MediaRevisions, fillsEmptyDay } from './media-revisions.js';
 import { readStatusHistory } from './status-history.js';
 import { createCoverageReader, MINUTE, readWorkbenchHistory } from './coverage-reader.js';
 import {
@@ -165,6 +166,7 @@ interface DeletedSegment {
   visible: boolean;
 }
 interface RequestInput {
+  sinceMedia?: number;
   includeUnassigned?: true;
   includeCleanup?: true;
   activity?: boolean;
@@ -1006,8 +1008,15 @@ async function apply(record: JournalRecord, recovery = false): Promise<void> {
         'INSERT INTO journal_heads VALUES(?,?) ON CONFLICT(subject) DO UPDATE SET revision=excluded.revision',
       )
       .run(record.subject.id, record.revision);
-    if (visibilityChanged)
-      await db.prepare('UPDATE counters SET revision=revision+1 WHERE id=1').run();
+    if (visibilityChanged) {
+      const segment = record.kind === 'commit' ? record.segment : undefined;
+      await publishMediaRevision(
+        record.subject.id,
+        segment?.wallStartMs ?? null,
+        segment?.wallEndMs ?? null,
+        record.kind === 'commit',
+      );
+    }
   });
 }
 async function sign(body: string): Promise<Buffer> {
@@ -1124,6 +1133,8 @@ async function snapshotPages(
   followLive = false,
   playbackUnitId?: string,
 ): Promise<SnapshotPagesResponse> {
+  // Bind the page to the prepared generation before the first MVCC read.
+  const token = followLive ? undefined : snapshotLayouts.preparedToken(id, window);
   const subject = await requireSubject(id);
   const session = await snapshotSession(id, at);
   const playbackUnitPage =
@@ -1148,7 +1159,7 @@ async function snapshotPages(
       first: actual[0],
       last: actual.at(-1),
     };
-  } else view = await snapshotLayouts.page(id, window, 'layout', requestedPage, limit);
+  } else view = await snapshotLayouts.page(id, window, 'layout', requestedPage, limit, token);
   if (session && view.first && view.last)
     Object.assign(session, {
       selectionFromMs: view.first.start,
@@ -1201,29 +1212,56 @@ const unitIndexObservation = {
   lastRunAtMs: null as number | null,
   lastSuccessAtMs: null as number | null,
 };
+const recentMedia = new MediaRevisions();
+async function publishMediaRevision(
+  subjectId: string,
+  fromMs: number | null,
+  toMs: number | null,
+  appended = false,
+): Promise<number> {
+  const { revision } = (await db
+    .prepare('UPDATE counters SET revision=revision+1 WHERE id=1 RETURNING revision')
+    .get<{ revision: number }>())!;
+  db.afterCommit(() => recentMedia.record(revision, { subjectId, fromMs, toMs, appended }));
+  return revision;
+}
 async function publishDeletionGeneration(id: string, from: number, to: number): Promise<void> {
   db.afterCommit(() => snapshotLayouts.invalidate(id, from, to, true));
-  await db.prepare('UPDATE counters SET revision=revision+1 WHERE id=1').run();
-  await db
-    .prepare('UPDATE subjects SET deletion_revision=? WHERE id=?')
-    .run(await currentRevision(), id);
+  const revision = await publishMediaRevision(id, from, to);
+  await db.prepare('UPDATE subjects SET deletion_revision=? WHERE id=?').run(revision, id);
 }
 const calendarZone = deploymentTimeZone();
 const calendarDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: calendarZone,
   dateStyle: 'short',
 });
-let emptyDayCache: { key: string; days: MediaTimeRange[] } | undefined;
+let emptyDayCache: { date: string; revision: number; days: MediaTimeRange[] } | undefined;
 const handlers: Record<string, (input: RequestInput) => unknown> = {
   emptyRecordingDays: async ({ at, from, includePendingDeletion }) => {
     const origin = personalStore.identity.timelineStartMs;
     // Tombstones after deletion admission do not publish a new visible revision.
     if (includePendingDeletion)
       return await readEmptyDays(db, calendarZone, Math.max(origin, from), at);
-    const key = `${await currentRevision()}:${calendarDate.format(at)}`;
-    if (emptyDayCache?.key === key) return emptyDayCache.days;
+    const revision = await currentRevision(),
+      date = calendarDate.format(at);
+    if (
+      emptyDayCache?.date === date &&
+      recentMedia
+        .between(emptyDayCache.revision, revision)
+        ?.every(
+          (change) =>
+            change.fromMs !== null &&
+            (calendarDate.format(change.fromMs) === date ||
+              (change.appended &&
+                change.toMs !== null &&
+                !fillsEmptyDay(emptyDayCache!.days, change.fromMs, change.toMs))),
+        )
+    ) {
+      emptyDayCache.revision = revision;
+      return emptyDayCache.days;
+    }
     const days = await readEmptyDays(db, calendarZone, origin, at, 'visible_segments');
-    emptyDayCache = { key, days };
+    emptyDayCache = { revision, date, days };
     return days;
   },
   pruneEmptyHistory: async ({ from, to }) =>
@@ -1402,7 +1440,9 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
     await transaction(async () => {
       let published = false;
       const job = await deletionIntents.admit(id, commandId!, deletionTarget!, async () => {
-        await publishDeletionGeneration(id, deletionTarget!.fromMs, deletionTarget!.toMs);
+        // A checked unit or a patched selection can extend outside the UI range.
+        // Until the intent is materialized only its subject is a proven bound.
+        await publishDeletionGeneration(id, 0, Number.MAX_SAFE_INTEGER);
         published = true;
         return currentRevision();
       });
@@ -1542,12 +1582,15 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
   events: async ({ eventAfter, eventBefore, limit }) =>
     await eventStore.list(eventAfter, limit, eventBefore),
   eventMeta: async () => await eventStore.meta(),
-  syncRevisions: async () =>
-    await one<{ media: number; events: number; personal: number }>(
+  syncRevisions: async ({ sinceMedia }) => {
+    const state = (await one<{ media: number; events: number; personal: number }>(
       `SELECT (SELECT revision FROM counters WHERE id=1) AS media,
         (SELECT revision FROM event_meta WHERE id=1) AS events,
         (SELECT revision FROM personal_owner WHERE id=1) AS personal`,
-    ),
+    ))!;
+    const changes = recentMedia.between(sinceMedia, state.media);
+    return { ...state, ...(changes?.length ? { changes } : {}) };
+  },
   identity: () => personalStore.identity,
   subjectPreview: async ({ id }) =>
     (

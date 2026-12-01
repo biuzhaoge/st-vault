@@ -180,8 +180,14 @@ it('seeks visible footage by date in a sparse library', async () => {
     const [[sql]] = spy.mock.calls as [[string]];
     spy.mockRestore();
     const nodes = planNodes(
-      await db.prepare('EXPLAIN (FORMAT JSON) ' + sql).all('UTC', 0, 91 * day),
+      await db.prepare('EXPLAIN (ANALYZE, FORMAT JSON) ' + sql).all('UTC', 0, 91 * day),
     );
+    // Without pending deletions a calendar read needs no per-fragment membership lookup.
+    expect(
+      nodes
+        .filter((n) => n['Relation Name'] === 'unit_segments')
+        .every((n) => Reflect.get(n, 'Actual Loops') === 0),
+    ).toBe(true);
     expect(
       nodes.filter((n) => n['Relation Name'] === 'segments').map((n) => n['Node Type']),
     ).not.toContain('Seq Scan');

@@ -114,7 +114,7 @@ it.each([
   ['failure', 2],
   ['failure', 3],
 ] as const)(
-  'keeps retry ownership when an older parallel %s arrives during revision %s',
+  'coalesces revisions after an in-flight %s and respects transport backoff through revision %s',
   async (outcome, revision) => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
@@ -137,11 +137,15 @@ it.each([
       await tick();
       loader.update({ ...plan(['a']), revision: 2 });
       await tick();
-      expect(loader.failed('a')).toBe(true);
+      expect(fetch).toHaveBeenCalledTimes(1);
       if (revision === 3) loader.update({ ...plan(['a']), revision });
       finishOld!();
       await tick();
-      expect(loader.failed('a')).toBe(revision === 2);
+      if (outcome === 'failure') {
+        expect(fetch).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(3000);
+      }
+      expect(loader.failed('a')).toBe(true);
       await vi.advanceTimersByTimeAsync(59999);
       expect(fetch).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(1);
@@ -270,7 +274,7 @@ it('does not let render-only cache reads change eviction ownership', async () =>
     loader.close();
   }
 });
-it('never overwrites a fresh revision with an older parallel response', async () => {
+it('refreshes the latest revision once after the shared read finishes', async () => {
   let oldDone: (() => void) | undefined;
   const loader = new TrackLoader(async (ids, p) => {
     if (p.revision === 1)
@@ -286,7 +290,7 @@ it('never overwrites a fresh revision with an older parallel response', async ()
   await tick();
   loader.update({ ...plan(['a']), revision: 2 });
   await tick();
-  expect(loader.get('a', 0, 1000)?.coverage.revision).toBe(2);
+  expect(loader.get('a', 0, 1000)).toBeUndefined();
   oldDone!();
   await tick();
   expect(loader.get('a', 0, 1000)?.coverage.revision).toBe(2);
@@ -559,5 +563,33 @@ it('keeps local network backoff through revisions and time-window changes for th
     loader.close();
     warning.mockRestore();
     vi.useRealTimers();
+  }
+});
+
+it('preserves overlapping reads during scroll and ignores edits outside a cached window', async () => {
+  let finish!: () => void;
+  const fetch = vi.fn(async (ids: string[], p: TrackPlan, signal: AbortSignal) => {
+    await new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    expect(signal.aborted).toBe(false);
+    return ids.map((id) => ({ subjectId: id, data: row(id, p.fromMs, p.toMs) }));
+  });
+  const loader = new TrackLoader(fetch, vi.fn());
+  try {
+    loader.update(plan(['a']));
+    loader.pause();
+    loader.update(plan(['a']));
+    loader.invalidate(['a'], { fromMs: 1000, toMs: 2000 });
+    finish();
+    await tick();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(loader.get('a', 0, 1000)).toBeDefined();
+    loader.invalidate(['a'], { fromMs: 999, toMs: 2000 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    finish();
+    await tick();
+  } finally {
+    loader.close();
   }
 });

@@ -80,7 +80,7 @@ Hover previews use `GET /api/subjects/:id/snapshot-point?at=<milliseconds>` and 
 
 `GET /api/sync` streams SSE. The server sends `ready` after establishing the initial synchronization baseline for the connection. Later `change` messages identify the `topics` to read again, and `clock` carries server time and the current interval. After reconnecting, the browser refreshes the active views.
 
-A `change` message can carry up to 64 `timelineSubjectIds` when the timeline changed only because observations renewed the same status. The scope applies to the `timeline` topic in that message. An absent scope refreshes the whole topic. Media revisions, confirmed transitions and changes to the subject roster still use broad invalidation.
+Observation renewals and media commits can carry up to 64 `timelineSubjectIds`. An optional `timelineWindow` gives a half-open millisecond range. Clients refresh intersecting rows and windows. A historical change sets `calendarChanged` to refresh the archive calendar. Status transitions, roster changes and incomplete revision history trigger a full topic refresh.
 
 `GET /api/system` includes health, disk, recording and screenshots plus capturedAtMs, backgroundTasks and ingress. Each task has a stable id, group, state and optional last-run/success/next-run timestamps, processed/total/pending/failed counts. Without a total, clients must not invent a percentage. Target contains only public endpoint hostnames and latency, not credentials, media URLs or local paths. Ingress reports shared live broadcaster count, retained bytes and budget.
 

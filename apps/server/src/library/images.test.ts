@@ -186,3 +186,21 @@ it('orders cleanup after a publication queued earlier in the same turn', async (
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('reuses immutable published bytes and sees same-size replacements and external retirement', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-image-version-')),
+    key = 'avatar:stripchat:1';
+  const store = new LibraryImages(root, 'avatar');
+  try {
+    await store.put(key, Buffer.from('one'));
+    const initial = await store.get(key);
+    expect(await store.get(key)).toBe(initial);
+    await store.put(key, Buffer.from('two'));
+    expect(await store.get(key)).toEqual(Buffer.from('two'));
+    await removeSubjectLibraryImages(root, 'stripchat:1');
+    expect(await store.get(key)).toBeNull();
+  } finally {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -108,3 +108,26 @@ it('falls back to broad notifications when a scope exceeds the payload bound', a
   for (const row of subjects) row.observedAtMs = 2000;
   expect((await read()).timelineSubjectIds).toBeUndefined();
 });
+
+it('scopes committed media updates to their affected rows and flags late footage for the calendar', async () => {
+  const { read, revisions } = stateFor([subject(1), subject(2)]);
+  await read();
+  const now = Date.now();
+  Object.assign(revisions, {
+    media: 2,
+    changes: [{ subjectId: 'stripchat:2', fromMs: now, toMs: now + 10 }],
+  });
+  expect(await read()).toMatchObject({
+    timelineSubjectIds: ['stripchat:2'],
+    timelineWindow: { fromMs: now, toMs: now + 10 },
+    calendarChanged: false,
+  });
+  Object.assign(revisions, {
+    media: 3,
+    changes: [{ subjectId: 'stripchat:1', fromMs: now - 86400000, toMs: now }],
+  });
+  expect(await read()).toMatchObject({
+    timelineSubjectIds: ['stripchat:1'],
+    calendarChanged: true,
+  });
+});

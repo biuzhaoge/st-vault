@@ -23,6 +23,7 @@ export function useWorkbenchData(
   historyOpen: boolean,
   onUnauthorized: () => void,
   onSubjectsRead: (subjects: Subject[]) => void,
+  detailOpen = false,
 ) {
   const handlers = useRef({ onUnauthorized, onSubjectsRead });
   handlers.current = { onUnauthorized, onSubjectsRead };
@@ -125,7 +126,15 @@ export function useWorkbenchData(
   }, []);
   useSyncRefresh(['subjects'], (signal) => loadSubjects(false, signal), authenticated);
   useSyncRefresh(['keys'], loadKeys, authenticated);
-  useSyncRefresh(['system'], loadSystem, authenticated, '', { onClock: true });
+  const trackingDeletion =
+    deletionProjections.length > 0 ||
+    observedDeletions.some((job) =>
+      ['waiting', 'preparing', 'queued', 'running', 'retry'].includes(job.state),
+    );
+  useSyncRefresh(['system'], loadSystem, authenticated, detailOpen ? 'panel' : '', {
+    onClock: true,
+    clockIntervalMs: detailOpen || trackingDeletion ? 0 : 60000,
+  });
   useSyncRefresh(
     ['events'],
     async (signal) => {

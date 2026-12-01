@@ -172,6 +172,9 @@ export class Metadata {
       cancellation?.abort();
     })) as T;
   }
+  foregroundBusy(): boolean {
+    return this.reads - this.backgroundReads >= 2;
+  }
   stats(): { pending: number; readPending: number; oldestRpcMs: number } {
     const now = performance.now();
     let oldestRpcMs = 0;

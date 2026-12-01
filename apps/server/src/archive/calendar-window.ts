@@ -19,11 +19,12 @@ export async function archiveWindows(
   from: number,
   to: number,
   limit = MEDIA_WINDOW_MS,
+  signal?: AbortSignal,
 ): Promise<MediaTimeRange[]> {
   if (!Number.isSafeInteger(from) || from < 0 || !Number.isSafeInteger(to) || to <= from)
     throw new ArchiveWindowError();
   if (to - from <= limit) return [{ fromMs: from, toMs: to }];
-  const gaps = (await archive.emptyRecordingDays?.()) ?? [];
+  const gaps = (await archive.emptyRecordingDays?.(undefined, signal)) ?? [];
   const retained: MediaTimeRange[] = [];
   let start = from;
   for (const { fromMs, toMs } of gaps) {

@@ -1,3 +1,5 @@
+import { CalendarRead } from './calendar-read.js';
+import { deploymentTimeZone } from '../runtime/time-zone.js';
 import type { UnitSeenEvidence } from '@st-vault/api-schema';
 import type {
   MediaSelection,
@@ -218,6 +220,9 @@ interface DeferredRemovalResult extends RemovalResult {
 }
 
 class Archive implements ArchiveHandle {
+  foregroundBusy(): boolean {
+    return this.db.foregroundBusy();
+  }
   withBackgroundReads<T>(action: () => Promise<T>): Promise<T> {
     return this.db.withBackgroundReads(action);
   }
@@ -313,12 +318,14 @@ class Archive implements ArchiveHandle {
   private readonly backgroundPool: TaskPool;
   private readonly files: MediaObjectStore;
   private readonly backgroundConcurrency: number;
+  private readonly calendarRead = new CalendarRead(deploymentTimeZone());
   private readonly mediaListeners = new Set<(change: MediaChange) => void>();
   subscribeMedia(listener: (change: MediaChange) => void): () => void {
     this.mediaListeners.add(listener);
     return () => this.mediaListeners.delete(listener);
   }
   private notifyMedia(change: MediaChange): void {
+    this.calendarRead.invalidate(change.kind === 'delete' ? null : change.segment.wallStartMs);
     for (const listener of this.mediaListeners) {
       try {
         listener(change);
@@ -921,11 +928,17 @@ class Archive implements ArchiveHandle {
   eventMeta(): Promise<EventMeta> {
     return this.run(() => this.db.read('eventMeta'));
   }
-  emptyRecordingDays(at = Date.now()): Promise<MediaTimeRange[]> {
-    return this.run(() => this.db.read('emptyRecordingDays', { at, from: 0 }));
+  emptyRecordingDays(at = Date.now(), signal?: AbortSignal): Promise<MediaTimeRange[]> {
+    return this.run(() =>
+      this.calendarRead.read(
+        at,
+        (shared) => this.db.read('emptyRecordingDays', { at, from: 0 }, shared),
+        signal,
+      ),
+    );
   }
-  syncRevisions(): Promise<{ media: number; events: number; personal: number }> {
-    return this.run(() => this.db.read('syncRevisions'));
+  syncRevisions(sinceMedia?: number): ReturnType<ArchivePort['syncRevisions']> {
+    return this.run(() => this.db.read('syncRevisions', { sinceMedia }));
   }
   ackEvents(cursor: number): Promise<EventMeta> {
     return this.run(async () => {
@@ -1111,10 +1124,10 @@ class Archive implements ArchiveHandle {
         limit > MAX_SNAPSHOT_PAGE_SIZE
       )
         failure('INVALID_SNAPSHOT_LIMIT');
-      await archiveWindows(this, window.fromMs, window.toMs);
       const deadline = signal
         ? AbortSignal.any([signal, AbortSignal.timeout(12000)])
         : AbortSignal.timeout(12000);
+      await archiveWindows(this, window.fromMs, window.toMs, undefined, deadline);
       await this.unitIndex.wait(deadline);
       const layout = { id, window };
       for (;;) {
@@ -1284,6 +1297,7 @@ class Archive implements ArchiveHandle {
     buckets: number,
     includeProtection: boolean,
     signal?: AbortSignal,
+    ranges?: MediaTimeRange[],
   ): Promise<{ coverage: CoverageResponse; status: StatusHistoryResponse }> {
     return this.readCoverage<{ coverage: CoverageResponse; status: StatusHistoryResponse }>(
       'workbenchRow',
@@ -1293,6 +1307,7 @@ class Archive implements ArchiveHandle {
       buckets,
       includeProtection,
       signal,
+      ranges,
     );
   }
   private readCoverage<T>(
@@ -1303,6 +1318,7 @@ class Archive implements ArchiveHandle {
     buckets: number,
     includeProtection: boolean,
     signal?: AbortSignal,
+    validatedRanges?: MediaTimeRange[],
   ): Promise<T> {
     return this.run(async () => {
       subjectId(id);
@@ -1316,7 +1332,7 @@ class Archive implements ArchiveHandle {
         failure('INVALID_COVERAGE_WINDOW');
       const ranges =
         method === 'workbenchRow' && to - from > WORKBENCH_WINDOW_MS
-          ? await archiveWindows(this, from, to, WORKBENCH_WINDOW_MS)
+          ? (validatedRanges ?? (await archiveWindows(this, from, to, WORKBENCH_WINDOW_MS, signal)))
           : undefined;
       await this.unitIndex.wait(signal);
       return await this.db.read<T>(

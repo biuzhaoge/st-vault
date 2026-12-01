@@ -87,8 +87,9 @@ export type MediaChange =
 export type UnfollowedSubjectResult = 'retained' | 'purged' | 'missing' | 'stale';
 export interface ArchivePort {
   /** Background source/maintenance reads must not consume playback execution reserves. */
+  foregroundBusy?(): boolean;
   withBackgroundReads?<T>(action: () => Promise<T>): Promise<T>;
-  emptyRecordingDays?(at?: number): Promise<MediaTimeRange[]>;
+  emptyRecordingDays?(at?: number, signal?: AbortSignal): Promise<MediaTimeRange[]>;
   pruneEmptyDays?(at: number, from?: number): Promise<number | null>;
   admitDeletion?(
     subjectId: string,
@@ -240,7 +241,12 @@ export interface ArchivePort {
   ): Promise<StatusHistoryResponse>;
   events(options?: { after?: number; before?: number; limit?: number }): Promise<EventsResponse>;
   eventMeta(): Promise<EventMeta>;
-  syncRevisions(): Promise<{ media: number; events: number; personal: number }>;
+  syncRevisions(sinceMedia?: number): Promise<{
+    media: number;
+    events: number;
+    personal: number;
+    changes?: { subjectId: string; fromMs: number | null; toMs: number | null }[];
+  }>;
   ackEvents(cursor: number): Promise<EventMeta>;
   startRun(atMs?: number): Promise<string>;
   heartbeatRun(runId: string, atMs?: number): Promise<void>;
@@ -270,6 +276,7 @@ export interface ArchivePort {
     buckets: number,
     includeProtection: boolean,
     signal?: AbortSignal,
+    ranges?: MediaTimeRange[],
   ): Promise<{ coverage: CoverageResponse; status: StatusHistoryResponse }>;
   deleteUnlocated(subjectId: string): Promise<{ deletedSegments: number; reclaimedBytes: number }>;
   pruneBefore(

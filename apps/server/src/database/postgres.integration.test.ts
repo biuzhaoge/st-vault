@@ -243,7 +243,7 @@ describe.skipIf(process.env.STV_TEST_POSTGRES !== '1')('embedded PostgreSQL cont
       await settled;
     }
   }, 30000);
-  it('drains an issued statement before stopping the rest of the read and rolling back', async () => {
+  it('cancels the blocked read without releasing the lock held by another transaction', async () => {
     const report = vi.fn<(event: Record<string, unknown>) => void>();
     const f = await fixture({ interactiveConnections: 1, backgroundConnections: 2, report });
     await f.db.query('CREATE TABLE cancel_contract(value BIGINT)');
@@ -270,7 +270,9 @@ describe.skipIf(process.env.STV_TEST_POSTGRES !== '1')('embedded PostgreSQL cont
     const sql = 'SELECT value FROM cancel_contract';
     const read = f.db.transaction(
       async () => {
-        await f.db.query(sql);
+        // The second statement must still be in the application queue when
+        // cancellation interrupts the first statement's lock wait.
+        await Promise.all([f.db.query(sql), f.db.query('SELECT pg_sleep(3)')]);
         firstCompleted = true;
         await later();
       },
@@ -288,20 +290,11 @@ describe.skipIf(process.env.STV_TEST_POSTGRES !== '1')('embedded PostgreSQL cont
       await vi.waitFor(async () => expect(await waiting()).toHaveLength(1));
       const [{ pid }] = await waiting();
       controller.abort(reason);
-      await pause(520);
-      expect(firstCompleted).toBe(false);
-      expect(await waiting()).toEqual([{ pid }]);
-      unlock.release();
-      await blocker;
+      await vi.waitFor(async () => expect(await waiting()).toEqual([]), { timeout: 1500 });
       expect(await settled).toEqual([{ status: 'rejected', reason }]);
-      expect(firstCompleted).toBe(true);
-      expect(later).toHaveBeenCalledTimes(1);
+      expect(firstCompleted).toBe(false);
+      expect(later).not.toHaveBeenCalled();
       expect(laterCompleted).toBe(false);
-      const diagnostic = report.mock.calls.find(
-        ([event]) => event.event === 'database_query_slow',
-      )?.[0];
-      expect(diagnostic).toMatchObject({ lane: 'interactive', requestId });
-      expect(diagnostic?.executionMs).toBeGreaterThanOrEqual(500);
       expect(
         await f.db.query(
           "SELECT pg_backend_pid() AS pid,current_setting('statement_timeout') AS timeout",

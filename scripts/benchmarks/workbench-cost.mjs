@@ -217,6 +217,18 @@ function checkStatus(history, from) {
   assert.equal(unknownMs, windowMs / 5);
 }
 
+// Under cgroup v2, this includes Node, its worker and PostgreSQL in the fixture.
+async function containerCpuUsec() {
+  try {
+    const stat = await readFile('/sys/fs/cgroup/cpu.stat', 'utf8');
+    const value = /^usage_usec (\d+)$/m.exec(stat)?.[1];
+    return value === undefined ? null : Number(value);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 async function benchmark(archiveRoot, client, schema, group, workload) {
   const before = await tableStats(client, schema);
   const archive = await openArchive({ root: archiveRoot });
@@ -227,6 +239,8 @@ async function benchmark(archiveRoot, client, schema, group, workload) {
     requestsMs = [],
     payloadBytes = [];
   const measured = newRpcSamples();
+  let cpuBefore = null,
+    cpuAfter = null;
   let app;
   try {
     let origin;
@@ -271,6 +285,7 @@ async function benchmark(archiveRoot, client, schema, group, workload) {
     };
     for (let i = 0; i < warmupRounds + sampleRounds; i++) {
       const measuredRound = i >= warmupRounds;
+      if (i === warmupRounds) cpuBefore = await containerCpuUsec();
       if (measuredRound) rpcSamples = measured;
       const from = workload === 'shifted-window' ? fixedFrom + (i + 1) * (minute / 2) : fixedFrom;
       const started = performance.now();
@@ -292,6 +307,7 @@ async function benchmark(archiveRoot, client, schema, group, workload) {
         if (bytes !== undefined) payloadBytes.push(bytes);
       }
     }
+    cpuAfter = await containerCpuUsec();
   } finally {
     rpcSamples = undefined;
     try {
@@ -322,6 +338,9 @@ async function benchmark(archiveRoot, client, schema, group, workload) {
     workload,
     clients,
     rowsPerRequest: rows,
+    ...(cpuBefore !== null && cpuAfter !== null
+      ? { containerCpuMsPerRequest: round((cpuAfter - cpuBefore) / (1000 * requestsMs.length)) }
+      : {}),
     requestMs: distribution(requestsMs),
     waveMs: distribution(waveMs),
     ...(payloadBytes.length ? { payloadBytes: distribution(payloadBytes) } : {}),

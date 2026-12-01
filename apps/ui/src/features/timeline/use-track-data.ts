@@ -47,7 +47,8 @@ export function useTrackData(plan: Omit<TrackPlan, 'revision'>): TrackLoader {
   useSyncRefresh(
     trackTopics,
     (_signal, change) => {
-      if (change?.timelineSubjectIds) loader.current?.invalidate(change.timelineSubjectIds);
+      if (change?.timelineSubjectIds)
+        loader.current?.invalidate(change.timelineSubjectIds, change.timelineWindow);
       else setRevision((value) => value + 1);
       return Promise.resolve();
     },
@@ -67,8 +68,13 @@ export function useFocusTrackData(
   const [result, setResult] = useState<{ id: string; data: TrackData } | null>(null);
   useSyncRefresh(
     trackTopics,
-    async (signal) => {
+    async (signal, change) => {
       if (!subjectId || window.toMs <= window.fromMs) return;
+      if (
+        change?.timelineWindow &&
+        (change.timelineWindow.toMs <= window.fromMs || change.timelineWindow.fromMs >= window.toMs)
+      )
+        return;
       const packet = await readWorkbench([subjectId], window.fromMs, window.toMs, buckets, signal);
       if (!signal.aborted && packet.rows[0])
         setResult({ id: subjectId, data: trackData(packet.rows[0]) });

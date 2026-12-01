@@ -6,11 +6,7 @@ import type {
 } from '@st-vault/api-schema';
 import type { SqlDatabase } from '../database/sql.js';
 import { pendingDeletionSql } from './deletion-store.js';
-import {
-  favoriteCoverageWindow,
-  storedFavoriteUnitsSql,
-  type PersonalStore,
-} from './personal-store.js';
+import { storedFavoriteUnitsSql, type PersonalStore } from './personal-store.js';
 import { overlappingSegmentsSql } from './object-queries.js';
 import { readStatusHistory } from './status-history.js';
 
@@ -159,16 +155,34 @@ async function coverage(
     if (boundary % MINUTE) boundaryMinutes.add(Math.floor(boundary / MINUTE) * MINUTE);
   }
   let active = 0;
+  // Aggregate complete minutes before sending results through the database socket.
+  // Split minutes keep their exact fragment offsets for clipping in the browser's buckets.
+  const edgeJoin = `FROM coverage_minutes m LEFT JOIN jsonb_array_elements_text(?::jsonb) AS edge(value)
+        ON m.minute=edge.value::bigint
+      WHERE m.subject=? AND m.minute>=? AND m.minute<?`;
+  const firstOffset = `CASE WHEN covered_ms=60000 THEN 0 ELSE (spans::json->0->>0)::double precision END`;
+  const lastOffset = `CASE WHEN covered_ms=60000 THEN 60000 ELSE (spans::json->-1->>1)::double precision END`;
+  const wide = width >= MINUTE * 2;
   const rows = await db
     .prepare(
-      `SELECT m.minute,count,covered_ms,start_count,end_count,
-      (spans::json->0->>0)::double precision AS first,(spans::json->-1->>1)::double precision AS last,
+      wide
+        ? `WITH classified AS (
+      SELECT m.*, edge.value IS NOT NULL AS split,
+        CASE WHEN edge.value IS NULL THEN ((m.minute - ?::bigint + 1)*?::bigint-1)/?::bigint END AS bucket
+        ${edgeJoin})
+      SELECT min(minute) AS minute,
+        (sum(start_count) + coalesce(max(count-start_count) FILTER(WHERE split OR minute=?),0))::bigint AS count,
+        sum(covered_ms)::bigint AS covered_ms,sum(start_count)::bigint AS start_count,sum(end_count)::bigint AS end_count,
+        min(minute + ${firstOffset}) FILTER(WHERE NOT split AND covered_ms>0) - min(minute) AS first,
+        max(minute + ${lastOffset}) FILTER(WHERE NOT split AND covered_ms>0) - min(minute) AS last,
+        max(spans) FILTER(WHERE split) AS spans,max(starts) FILTER(WHERE split) AS starts,max(ends) FILTER(WHERE split) AS ends
+      FROM classified GROUP BY bucket, CASE WHEN split THEN minute END ORDER BY min(minute)`
+        : `SELECT m.minute,count,covered_ms,start_count,end_count,
+      ${firstOffset} AS first, ${lastOffset} AS last,
       CASE WHEN edge.value IS NOT NULL THEN spans END AS spans,
       CASE WHEN edge.value IS NOT NULL THEN starts END AS starts,
       CASE WHEN edge.value IS NOT NULL THEN ends END AS ends
-      FROM coverage_minutes m LEFT JOIN jsonb_array_elements_text(?::jsonb) AS edge(value)
-        ON m.minute=edge.value::bigint
-      WHERE m.subject=? AND m.minute>=? AND m.minute<? ORDER BY m.minute`,
+      ${edgeJoin} ORDER BY m.minute`,
     )
     .all<
       MinuteSummary & {
@@ -178,7 +192,14 @@ async function coverage(
         starts: string | null;
         ends: string | null;
       }
-    >(JSON.stringify([...boundaryMinutes]), id, Math.floor(from / MINUTE) * MINUTE, to);
+    >(
+      ...(wide ? [from, count, to - from] : []),
+      JSON.stringify([...boundaryMinutes]),
+      id,
+      Math.floor(from / MINUTE) * MINUTE,
+      to,
+      ...(wide ? [from] : []),
+    );
   let bucketIndex = 0;
   for (const row of rows) {
     while (bucketIndex < count && buckets[bucketIndex].toMs <= row.minute) bucketIndex++;
@@ -260,7 +281,16 @@ export function createCoverageReader(
         pending: boolean;
         seen: boolean;
         favorites: boolean;
-      }>(id, id, ...favoriteCoverageWindow(id, from, to), id);
+      }>(
+        id,
+        from,
+        to,
+        id,
+        Math.max(-1, from - (includeProtection ? 86460000 : 86400000)),
+        to,
+        from,
+        id,
+      );
     if (!state) throw Error('SUBJECT_NOT_FOUND');
     const result = await coverage(db, state.pending, id, from, to, buckets, state);
     const occupied = result.buckets.some((bucket) => bucket.coveredMs > 0);
@@ -278,13 +308,15 @@ export function createCoverageReader(
       ...(favorites.length ? { favoriteSpans: favorites } : {}),
       ...(includeProtection
         ? {
-            protectedSpans: await personalStore.protectedCoverage(
-              id,
-              from,
-              to,
-              buckets,
-              await snapshotLayoutVersion(id),
-            ),
+            protectedSpans: state.favorites
+              ? await personalStore.protectedCoverage(
+                  id,
+                  from,
+                  to,
+                  buckets,
+                  await snapshotLayoutVersion(id),
+                )
+              : [],
           }
         : {}),
     };

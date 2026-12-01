@@ -13,6 +13,6 @@ export function readWorkbench(
   const query = `ids=${encodeURIComponent(ids.join(','))}&from=${fromMs}&to=${toMs}&buckets=${buckets}`;
   return request<WorkbenchResponse>(
     `/api/workbench?${query}${protection.length ? `&protection=${encodeURIComponent(protection.join(','))}` : ''}`,
-    { signal },
+    { signal, retryReads: false },
   );
 }

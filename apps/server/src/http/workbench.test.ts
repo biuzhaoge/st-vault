@@ -445,3 +445,37 @@ describe('bounded batched workbench reads', () => {
     }
   });
 });
+
+it('validates one compressed calendar for every row in a multi-subject request', async () => {
+  const day = 86400000;
+  const archive = {
+    ...basic(),
+    emptyRecordingDays: vi.fn(() => Promise.resolve([{ fromMs: day, toMs: 9 * day }])),
+  };
+  const app = appFor(archive);
+  try {
+    expect(
+      (
+        await app.inject(
+          '/api/workbench?ids=stripchat:1,stripchat:2&from=0&to=' + 10 * day + '&buckets=360',
+        )
+      ).statusCode,
+    ).toBe(200);
+    expect(archive.emptyRecordingDays).toHaveBeenCalledTimes(1);
+    for (const id of ['stripchat:1', 'stripchat:2'])
+      expect(archive.workbenchRow).toHaveBeenCalledWith(
+        id,
+        0,
+        10 * day,
+        360,
+        false,
+        expect.any(AbortSignal),
+        [
+          { fromMs: 0, toMs: day },
+          { fromMs: 9 * day, toMs: 10 * day },
+        ],
+      );
+  } finally {
+    await app.close();
+  }
+});

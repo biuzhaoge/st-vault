@@ -15,6 +15,16 @@ interface Options {
   keyCount: () => number;
 }
 
+export function accountFingerprint(account: ReturnType<AccountSyncPort['status']>): string {
+  return JSON.stringify([
+    account.connected,
+    account.profile,
+    account.origin,
+    account.error,
+    account.needsReconnect,
+  ]);
+}
+
 type Observation = Pick<Subject, 'observedAtMs' | 'providerStatus'>;
 type Observations = Map<string, Observation>;
 
@@ -27,21 +37,25 @@ function renewedSubjects(before: Observations, after: Observations): string[] | 
     if (previous.observedAtMs !== current.observedAtMs) ids.push(id);
     if (ids.length > maxTimelineSubjectIds) return;
   }
-  return ids.length ? ids : undefined;
+  return ids;
 }
 
 /** Combine read-side revisions with a scope for routine observation renewals. */
 export function createSyncState(options: Options) {
   let previous: { media: number; observations: Observations } | undefined;
+  const calendarDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone: process.env.TZ ?? 'Asia/Shanghai',
+  });
   let onlineSubjects = new Set<string>();
   return {
     read: async (): Promise<SyncSnapshot> => {
       const [subjects, revisions] = await Promise.all([
         options.archive.listSubjects({ activity: false }),
-        options.archive.syncRevisions(),
+        options.archive.syncRevisions(previous?.media),
       ]);
       const states = options.supervisor.states();
       const account = options.accountSync.status();
+      const disk = options.resources?.get();
       const archiveReason = options.archiveReasons?.snapshot();
       const observations = new Map(
         subjects.map(({ id, observedAtMs, providerStatus }) => [
@@ -49,10 +63,35 @@ export function createSyncState(options: Options) {
           { observedAtMs, providerStatus },
         ]),
       );
+      const renewed = previous && renewedSubjects(previous.observations, observations);
+      const changes = revisions.changes;
+      const scoped =
+        renewed && (previous?.media === revisions.media || changes?.length)
+          ? [...new Set([...renewed, ...(changes ?? []).map((change) => change.subjectId)])]
+          : [];
       const timelineSubjectIds =
-        previous?.media === revisions.media
-          ? renewedSubjects(previous.observations, observations)
-          : undefined;
+        scoped.length && scoped.length <= maxTimelineSubjectIds ? scoped : undefined;
+      let timelineWindow: { fromMs: number; toMs: number } | undefined;
+      if (timelineSubjectIds) {
+        // Renewals can extend or shorten the tail lease, but cannot rewrite
+        // observations before the previous accepted observation time.
+        const ranges = [
+          ...(changes ?? []),
+          ...(renewed ?? []).map((id) => ({
+            fromMs: previous?.observations.get(id)?.observedAtMs ?? null,
+            toMs: Number.MAX_SAFE_INTEGER,
+          })),
+        ];
+        if (ranges.length && ranges.every((range) => range.fromMs !== null && range.toMs !== null))
+          timelineWindow = {
+            fromMs: Math.min(...ranges.map((range) => range.fromMs!)),
+            toMs: Math.max(...ranges.map((range) => range.toMs!)),
+          };
+      }
+      const today = calendarDate.format(Date.now());
+      const calendarChanged = !!changes?.some(
+        (c) => c.fromMs === null || calendarDate.format(c.fromMs) !== today,
+      );
       const snapshot = {
         subjects: JSON.stringify(
           subjects.map((subject) => [
@@ -79,15 +118,18 @@ export function createSyncState(options: Options) {
         events: String(revisions.events),
         personal: String(revisions.personal),
         playback: '',
-        account: JSON.stringify(account),
+        account: accountFingerprint(account),
         keys: String(options.keyCount()),
         system: JSON.stringify([
-          options.resources?.get(),
+          disk?.lowSpace,
+          disk?.error,
           options.settings?.get(),
-          states,
-          account,
+          account.error,
+          account.needsReconnect,
         ]),
         timelineSubjectIds,
+        timelineWindow,
+        calendarChanged,
       };
       previous = { media: revisions.media, observations };
       onlineSubjects = new Set(

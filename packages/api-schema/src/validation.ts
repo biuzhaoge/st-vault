@@ -19,6 +19,7 @@ export const playbackSchema = z
   .object({
     subjectId: subjectIdSchema,
     targetUtcMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    windowMs: z.number().int().min(120000).max(1800000).optional(),
     gapPolicy: z.enum(['report', 'next', 'previous', 'next-or-previous']).default('report'),
     fromMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
     toMs: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),

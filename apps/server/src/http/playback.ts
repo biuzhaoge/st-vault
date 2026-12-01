@@ -39,6 +39,7 @@ export function registerPlayback(app: FastifyInstance, options: PlaybackOptions)
       const {
         subjectId: id,
         targetUtcMs,
+        windowMs = 1800000,
         gapPolicy,
         ...requested
       } = playbackSchema.parse(request.body);
@@ -101,7 +102,7 @@ export function registerPlayback(app: FastifyInstance, options: PlaybackOptions)
       const window = await archive.timeline(
         id,
         segment.wallStartMs,
-        Math.min(segment.wallStartMs + 1800000, toMs ?? Infinity),
+        Math.min(segment.wallStartMs + windowMs, toMs ?? Infinity),
         2000,
       );
       const startIndex = window.segments.findIndex((row) => row.id === segment.id);

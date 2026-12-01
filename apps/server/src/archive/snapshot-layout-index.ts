@@ -14,7 +14,9 @@ interface LayoutState {
   subject: string;
   window: MediaTimeRange;
   version: string;
+  token: symbol;
   blocks: Block[];
+  firstBlock?: RecordingUnit[];
   anchors: number[];
   seek: [number, string];
   cursor: number;
@@ -55,12 +57,13 @@ export class SnapshotLayoutIndex {
   private closeWork: Promise<void> | undefined;
   private lastReleaseErrorAt = -Infinity;
   constructor(
-    private readonly units: Pick<RecordingUnits, 'page'>,
+    private readonly units: LayoutReader,
     private readonly gaps: (from: number, to: number) => number,
     private readonly snapshot?: () => Promise<SnapshotSource>,
   ) {}
   private release(state: LayoutState): void {
-    if (!state.retired || state.active || !state.release) return;
+    if (state.active || !state.release || (!state.retired && (!state.ready || state.dirty))) return;
+    state.source = this.units;
     const release = state.release;
     state.release = undefined;
     const work = Promise.resolve()
@@ -82,7 +85,12 @@ export class SnapshotLayoutIndex {
   }
   expire(): void {
     for (const [key, state] of this.entries)
-      if (Date.now() - state.created >= 15000) this.retire(key, state);
+      if (
+        state.ready && !state.dirty
+          ? Date.now() - state.touched >= 300000
+          : Date.now() - state.created >= 15000
+      )
+        this.retire(key, state);
   }
   invalidateAll(): void {
     for (const [key, state] of this.entries) this.retire(key, state);
@@ -159,6 +167,7 @@ export class SnapshotLayoutIndex {
           subject,
           window: { ...window },
           version,
+          token: Symbol(),
           blocks: [],
           anchors: [],
           seek: [-1, ''],
@@ -196,6 +205,7 @@ export class SnapshotLayoutIndex {
         };
         const rows = await entry.source.page(subject, window, entry.seek);
         this.current(key, entry);
+        if (!entry.blocks.length) entry.firstBlock = rows;
         entry.blocks.push(block);
         for (const row of rows) {
           entry.cells += this.gaps(entry.cursor, row.start);
@@ -219,17 +229,24 @@ export class SnapshotLayoutIndex {
       });
     });
   }
+  preparedToken(subject: string, window: MediaTimeRange): symbol {
+    const state = this.entries.get(this.key(subject, window));
+    if (!state?.ready) throw Error('SNAPSHOT_LAYOUT_STALE');
+    return state.token;
+  }
   page(
     subject: string,
     window: MediaTimeRange,
     version: string,
     requested: number,
     limit: number,
+    token?: symbol,
   ): Promise<LayoutPage> {
     const key = this.key(subject, window);
     return this.run(key, async () => {
       const state = this.entries.get(key);
-      if (!state?.ready || state.version !== version) throw Error('SNAPSHOT_LAYOUT_STALE');
+      if (!state?.ready || state.version !== version || (token && token !== state.token))
+        throw Error('SNAPSHOT_LAYOUT_STALE');
       return this.use(key, state, async () => {
         state.touched = Date.now();
         const pages = Math.ceil(state.cells / limit),
@@ -253,7 +270,10 @@ export class SnapshotLayoutIndex {
               cells.push({ index: position, kind: 'gap', fromMs: cursor, toMs: to, part, parts });
         };
         while (position < end) {
-          const rows = await state.source.page(subject, window, seek);
+          const rows =
+            seek[0] === -1 && state.firstBlock
+              ? state.firstBlock
+              : await state.source.page(subject, window, seek);
           this.current(key, state);
           for (const row of rows) {
             gap(row.start);
@@ -318,7 +338,10 @@ export class SnapshotLayoutIndex {
         const block = state.blocks[lo];
         let position = block.cells,
           cursor = block.cursor;
-        const rows = await state.source.page(subject, window, block.seek);
+        const rows =
+          lo === 0 && state.firstBlock
+            ? state.firstBlock
+            : await state.source.page(subject, window, block.seek);
         this.current(key, state);
         for (const row of rows) {
           position += this.gaps(cursor, row.start);

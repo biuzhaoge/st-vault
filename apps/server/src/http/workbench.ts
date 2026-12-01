@@ -143,8 +143,10 @@ export function registerWorkbench(
     reply.raw.once('close', disconnected);
     if (request.raw.aborted || reply.raw.destroyed) cancel();
     const done = (async () => {
-      if (query.to - query.from > WORKBENCH_WINDOW_MS)
-        await archiveWindows(archive, query.from, query.to, WORKBENCH_WINDOW_MS);
+      const ranges =
+        query.to - query.from > WORKBENCH_WINDOW_MS
+          ? await archiveWindows(archive, query.from, query.to, WORKBENCH_WINDOW_MS, signal)
+          : undefined;
       const rows: Row[] = new Array<Row>(query.ids.length);
       let index = 0;
       const read = <T>(start: () => Promise<T>): Promise<T | null> =>
@@ -182,6 +184,7 @@ export function registerWorkbench(
               query.buckets,
               query.protection?.includes(subjectId) ?? false,
               signal,
+              ...(ranges ? [ranges] : []),
             ),
           ).finally(() => {
             maxArchiveReadMs = Math.max(maxArchiveReadMs, performance.now() - admittedAt);

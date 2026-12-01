@@ -30,7 +30,12 @@ export async function openArchiveSource(
   atMs: number,
   range: MediaTimeRange | null,
   signal: AbortSignal,
-  options: { unitId?: string; openUnitId?: string; reselecting?: boolean } = {},
+  options: {
+    unitId?: string;
+    openUnitId?: string;
+    reselecting?: boolean;
+    continuation?: boolean;
+  } = {},
 ): Promise<ArchivePlayerSource> {
   const playback = await request<PlaybackResponse>('/api/playback', {
     method: 'POST',
@@ -39,6 +44,7 @@ export async function openArchiveSource(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       ...archiveRequest(subject.id, atMs, range, options.unitId),
+      ...(range && !options.continuation ? { windowMs: 120000 } : {}),
       ...(options.reselecting ? { gapPolicy: 'next-or-previous' } : {}),
       ...(options.openUnitId ? { openUnitId: options.openUnitId } : {}),
     }),
@@ -66,6 +72,7 @@ export async function prepareArchiveContinuation(
       signal,
       {
         openUnitId: current.playback.openUnitId ?? undefined,
+        continuation: true,
       },
     );
   } catch (cause) {

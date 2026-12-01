@@ -48,7 +48,9 @@ interface Options {
     | 'snapshotForSegment'
     | 'snapshotUnits'
   > &
-    Partial<Pick<ArchivePort, 'getSubject' | 'hasMedia' | 'withBackgroundReads'>>;
+    Partial<
+      Pick<ArchivePort, 'getSubject' | 'hasMedia' | 'withBackgroundReads' | 'foregroundBusy'>
+    >;
   render: (job: SnapshotJob, signal: AbortSignal) => Promise<SnapshotFrame>;
   validate: (bytes: Uint8Array, signal: AbortSignal) => Promise<void>;
   pollMs?: number;
@@ -87,6 +89,7 @@ export class ScreenshotJobs {
   private invalidationRetryAt = 0;
   private invalidationFailures = 0;
   private priorityRuns = 0;
+  private nextBackgroundTurn = 0;
   private auditCursor: [string, number, number, string] = ['', -1, -1, ''];
   private scanIndex = 0;
   private scanAfter = 0;
@@ -878,6 +881,9 @@ export class ScreenshotJobs {
     void this.drainInvalidations().catch((error) =>
       this.diagnostics.record('screenshot_invalidation_failed', error, 'error'),
     );
+    const busy = this.options.archive.foregroundBusy?.() === true;
+    if (busy && Date.now() < this.nextBackgroundTurn) return;
+    this.nextBackgroundTurn = Date.now() + 5000;
     this.discoveryWork ??= this.discoverWork()
       .catch((error) => this.diagnostics.record('screenshot_discovery_failed', error, 'error'))
       .finally(() => {
@@ -893,7 +899,7 @@ export class ScreenshotJobs {
     if (this.paused && !this.options.mediaRoot) return;
     // A turn admits at most its initial free capacity. Fast cancellation may
     // requeue the same unit; it must yield before re-reading generation policy.
-    const capacity = (this.options.concurrency ?? 1) - this.current.size;
+    const capacity = (busy ? 1 : (this.options.concurrency ?? 1)) - this.current.size;
     for (
       let admitted = 0;
       admitted < capacity && !this.closed && this.current.size < (this.options.concurrency ?? 1);

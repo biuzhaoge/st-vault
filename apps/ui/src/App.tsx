@@ -75,6 +75,7 @@ export default function App(): JSX.Element {
     tool === 'history',
     handleUnauthorized,
     (rows) => media.closeMissing(rows),
+    tool === 'status' || tool === 'settings',
   );
   const { subjects, system } = data;
   const media = useWorkbenchPlayback(
