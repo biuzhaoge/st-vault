@@ -1,5 +1,6 @@
 import { CalendarRead } from './calendar-read.js';
 import { deploymentTimeZone } from '../runtime/time-zone.js';
+import type { MediaPressure } from '../runtime/media-pressure.js';
 import type { UnitSeenEvidence } from '@st-vault/api-schema';
 import type {
   MediaSelection,
@@ -77,6 +78,7 @@ import {
 export type { ArchiveFaultPoint, JournalRecord, ObjectRecord } from './records.js';
 export interface ArchiveOptions {
   root: string;
+  mediaPressure?: MediaPressure;
   mediaRoot?: string;
   backgroundConcurrency?: number;
   gcConcurrency?: number;
@@ -183,7 +185,7 @@ export async function openArchive(options: ArchiveOptions): Promise<ArchiveHandl
   if ((await lstat(configuredMedia)).isSymbolicLink()) failure('UNSAFE_ARCHIVE_PATH');
   const mediaRoot = await realpath(configuredMedia);
   if (mediaRoot === root) failure('INVALID_MEDIA_ROOT');
-  const metadata = new Metadata(root, undefined, mediaRoot);
+  const metadata = new Metadata(root, undefined, mediaRoot, options.mediaPressure?.state);
   const archive = new Archive(mediaRoot, metadata, options);
   try {
     await archive.recover();
@@ -220,9 +222,6 @@ interface DeferredRemovalResult extends RemovalResult {
 }
 
 class Archive implements ArchiveHandle {
-  foregroundBusy(): boolean {
-    return this.db.foregroundBusy();
-  }
   withBackgroundReads<T>(action: () => Promise<T>): Promise<T> {
     return this.db.withBackgroundReads(action);
   }
@@ -977,6 +976,7 @@ class Archive implements ArchiveHandle {
     });
   }
   commit(input: CommitInput): Promise<Segment> {
+    const started = performance.now();
     return this.serial(input.subjectId, async () => {
       subjectId(input.subjectId);
       if (
@@ -1066,6 +1066,7 @@ class Archive implements ArchiveHandle {
         await this.db.call('apply', { record });
         await this.fault?.('after-journal-sync');
         await this.fault?.('after-index-commit');
+        this.options.mediaPressure?.observeCommit(performance.now() - started);
         this.notifyMedia({ kind: 'commit', segment });
         return segment;
       } catch (error) {

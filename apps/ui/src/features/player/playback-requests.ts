@@ -7,22 +7,33 @@ import type {
 import { ApiError, request } from '../../shared/lib/api';
 import type { ArchivePlayerSource, PlayerSource } from './MediaSlot';
 import { archiveRequest } from './archive-request';
+import { releaseLive, reserveLive } from './live-reservation';
 
 export async function openLiveSource(
   subject: Subject,
   signal: AbortSignal,
   replaceSession?: string,
+  onAdmitted?: () => void,
 ): Promise<PlayerSource> {
-  const stream = await request<LivePlaybackResponse>(
-    `/api/subjects/${encodeURIComponent(subject.id)}/live`,
-    {
+  const path = `/api/subjects/${encodeURIComponent(subject.id)}/live`;
+  const reservation = await reserveLive(`${path}-reservation`, signal, replaceSession);
+  try {
+    signal.throwIfAborted();
+    onAdmitted?.();
+    const stream = await request<LivePlaybackResponse>(path, {
       method: 'POST',
       operation: 'session',
       signal,
-      headers: replaceSession === undefined ? undefined : { 'x-stv-replace-live': replaceSession },
-    },
-  );
-  return { kind: 'live', subject, stream };
+      headers: { 'x-stv-live-reservation': reservation },
+    });
+    return { kind: 'live', subject, stream };
+  } catch (error) {
+    // The server might have granted the slot even if its opening response was lost.
+    await releaseLive(reservation, signal.aborted).catch((cleanup: unknown) =>
+      console.warn('Abandoned live reservation release failed', cleanup),
+    );
+    throw error;
+  }
 }
 
 export async function openArchiveSource(

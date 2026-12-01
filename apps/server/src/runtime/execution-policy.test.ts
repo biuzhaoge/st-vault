@@ -3,14 +3,13 @@ import { cpuQuota, deriveExecutionPolicy } from './execution-policy.js';
 
 const GIB = 1024 ** 3;
 it.each([
-  [1, 8],
-  [4, 16],
-  [16, 64],
-  [32, 64],
-])('allocates monitor wall capacity for %i CPUs', (cpuCount, expected) => {
+  [1, 2, 2],
+  [4, 4, 4],
+  [16, 8, 12],
+])('bounds shared live viewer capacity for %i CPUs', (cpuCount, perOwner, total) => {
   const { live } = deriveExecutionPolicy({ cpuCount, memoryBytes: 4 * GIB });
-  expect(live.maxOwnerSessions).toBe(expected);
-  expect(live.maxOwnerSessions).toBeLessThanOrEqual(live.maxSessions);
+  expect(live.maxOwnerSessions).toBe(perOwner);
+  expect(live.maxSessions).toBe(total);
 });
 
 it('uses strong hardware while reserving memory and connection headroom', () => {

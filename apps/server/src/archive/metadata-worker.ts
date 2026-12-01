@@ -17,6 +17,7 @@ import { SqlDatabase } from '../database/sql.js';
 import { initializeBaseSchema } from '../database/catalog-schema.js';
 import { FileLease } from '../database/file-lease.js';
 import { deploymentTimeZone } from '../runtime/time-zone.js';
+import { MediaPressure } from '../runtime/media-pressure.js';
 import { MediaRevisions, fillsEmptyDay } from './media-revisions.js';
 import { readStatusHistory } from './status-history.js';
 import { createCoverageReader, MINUTE, readWorkbenchHistory } from './coverage-reader.js';
@@ -263,6 +264,10 @@ const data: unknown = workerData;
 if (typeof data !== 'object' || data === null || !('root' in data) || typeof data.root !== 'string')
   throw new Error('INVALID_WORKER_ROOT');
 const root = data.root;
+const mediaPressure =
+  'mediaPressure' in data && data.mediaPressure instanceof BigInt64Array
+    ? new MediaPressure(Date.now, data.mediaPressure)
+    : undefined;
 const mediaRoot =
   'mediaRoot' in data && typeof data.mediaRoot === 'string' ? data.mediaRoot : join(root, 'media');
 let db!: SqlDatabase;
@@ -1969,7 +1974,7 @@ if (db?.isOpen) {
     rollbackCommitHooks: (position) => db.postgres.rollbackCommitHooks(position),
     afterBatch: () => {
       snapshotLayouts.expire();
-      if (library.needsCheckpoint())
+      if (library.needsCheckpoint(mediaPressure?.busy))
         void library
           .checkpoint()
           .catch((error) => console.error('library_checkpoint_failed', error));

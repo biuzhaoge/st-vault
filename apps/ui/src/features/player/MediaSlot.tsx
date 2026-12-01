@@ -7,6 +7,7 @@ import { loadPlayerEngine } from './player-engine';
 import { archiveMediaEnd } from './playback-continuation';
 import type { MediaPhase } from './player-status';
 import { LiveClock } from './live-clock';
+import { releaseLive } from './live-reservation';
 import { createMediaTimeIndex, playbackEndUtc, utcToMediaTime } from '../timeline/timeline';
 
 export type PlayerSource =
@@ -18,12 +19,12 @@ export function sourceKey(source: PlayerSource): string {
   return `${source.kind}:${source.kind === 'live' ? source.stream.sessionId : `${source.playback.sessionId}:${source.unitId ?? ''}`}`;
 }
 export function closeSource(source: PlayerSource, keepalive = false): Promise<void> {
-  return request<void>(
-    source.kind === 'live'
-      ? `/api/live/${encodeURIComponent(source.stream.sessionId)}`
-      : `/api/playback/${encodeURIComponent(source.playback.sessionId)}/close`,
-    { method: source.kind === 'live' ? 'DELETE' : 'POST', keepalive, operation: 'session' },
-  ).catch((error: unknown) => {
+  if (source.kind === 'live') return releaseLive(source.stream.sessionId, keepalive);
+  return request<void>(`/api/playback/${encodeURIComponent(source.playback.sessionId)}/close`, {
+    method: 'POST',
+    keepalive,
+    operation: 'session',
+  }).catch((error: unknown) => {
     if (error instanceof ApiError && error.status === 404) return;
     throw error;
   });

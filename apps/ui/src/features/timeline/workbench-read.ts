@@ -8,11 +8,12 @@ export function readWorkbench(
   toMs: number,
   buckets: number,
   signal: AbortSignal,
+  overview = false,
 ): Promise<WorkbenchResponse> {
   const protection = protectionSubjects(ids);
   const query = `ids=${encodeURIComponent(ids.join(','))}&from=${fromMs}&to=${toMs}&buckets=${buckets}`;
   return request<WorkbenchResponse>(
-    `/api/workbench?${query}${protection.length ? `&protection=${encodeURIComponent(protection.join(','))}` : ''}`,
+    `/api/workbench?${query}${overview ? '&overview=1' : ''}${protection.length ? `&protection=${encodeURIComponent(protection.join(','))}` : ''}`,
     { signal, retryReads: false },
   );
 }

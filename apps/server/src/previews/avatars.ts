@@ -18,6 +18,7 @@ export function createSubjectAvatars(options: {
   clock?: SyncClock;
   fetch?: typeof fetch;
   concurrency?: number;
+  mediaBusy?: () => boolean;
   publishConcurrency?: number;
 }) {
   if (
@@ -72,8 +73,9 @@ export function createSubjectAvatars(options: {
         (await options.archive.listSubjects({ activity: false })).map((row) => row.id),
       );
       let index = 0;
-      const worker = async () => {
+      const worker = async (slot: number) => {
         while (!controller.signal.aborted) {
+          if (slot > 0 && options.mediaBusy?.()) return;
           const id = ids[index++];
           if (!id) return;
           pending.delete(id);
@@ -144,7 +146,9 @@ export function createSubjectAvatars(options: {
           }
         }
       };
-      await Promise.all(Array.from({ length: options.concurrency ?? 2 }, () => worker()));
+      await Promise.all(
+        Array.from({ length: options.concurrency ?? 2 }, (_, slot) => worker(slot)),
+      );
     };
     const run = async () => {
       while (ids.length && !controller.signal.aborted) {

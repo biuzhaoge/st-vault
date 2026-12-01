@@ -99,6 +99,8 @@ export function RoutingOptions({
     lifetime.current = new AbortController();
     return () => lifetime.current?.abort();
   }, []);
+  const cdn = status?.cdnProbe;
+  const probing = kind === 'sites' ? status?.sites.probing : cdn?.running;
   useSyncRefresh(
     ['system'],
     async (signal): Promise<SyncReadResult> => {
@@ -116,15 +118,13 @@ export function RoutingOptions({
     },
     true,
     '',
-    { onClock: true },
+    { onClock: true, clockIntervalMs: probing ? 0 : 60000 },
   );
   const selected = status
     ? kind === 'sites'
       ? (origin ?? null)
       : status.preferences.cdnHost
     : null;
-  const cdn = status?.cdnProbe;
-  const probing = kind === 'sites' ? status?.sites.probing : cdn?.running;
   const progress = kind === 'sites' ? status?.sites.probeProgress : cdn;
   const marked = selected ?? (kind === 'sites' ? status?.sites.selectedOrigin : null);
   const siteCandidates = status?.sites.candidates ?? [];

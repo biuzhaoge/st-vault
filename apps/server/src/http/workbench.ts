@@ -1,5 +1,11 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
+import {
+  DIRECTORY_BLOCK_MS,
+  MAX_DIRECTORY_BUCKETS,
+  dominantStatus,
+  hasSecondaryLiveStatus,
+} from '@st-vault/api-schema';
 import type {
   CoverageResponse,
   PublicStatus,
@@ -19,6 +25,7 @@ export interface WorkbenchOptions {
   maxRequests?: number;
   rowConcurrency?: number;
   totalRowConcurrency?: number;
+  mediaBusy?: () => boolean;
 }
 
 type WorkbenchArchive = Pick<ArchivePort, 'workbenchRow'> & CalendarArchive;
@@ -47,6 +54,7 @@ const querySchema = z
     from: z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     to: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     buckets: z.coerce.number().int().min(1).max(720).default(360),
+    overview: z.literal('1').optional(),
     protection: z
       .string()
       .max(2048)
@@ -56,23 +64,25 @@ const querySchema = z
   })
   .strict()
   .refine((value) => value.to > value.from);
-function dominant(bucket: StatusHistoryBucket): PublicStatus {
-  return statuses.reduce(
-    (best, status) => (bucket.durationsMs[status] > bucket.durationsMs[best] ? status : best),
-    'UNKNOWN',
-  );
-}
-function compactStatus(response: StatusHistoryResponse): StatusHistoryResponse {
+function compactStatus(response: StatusHistoryResponse, overview: boolean): StatusHistoryResponse {
   const buckets: StatusHistoryBucket[] = [];
   let previousStatus: PublicStatus | undefined;
   for (const bucket of response.buckets) {
-    const state = dominant(bucket),
+    const state = dominantStatus(bucket),
       last = buckets.at(-1);
-    if (last && previousStatus === state && last.toMs === bucket.fromMs) {
+    const blockBoundary = overview && (bucket.fromMs - response.fromMs) % DIRECTORY_BLOCK_MS === 0;
+    const mixed = overview && hasSecondaryLiveStatus(bucket, state);
+    if (
+      last &&
+      !mixed &&
+      !blockBoundary &&
+      previousStatus === state &&
+      last.toMs === bucket.fromMs
+    ) {
       last.toMs = bucket.toMs;
       for (const status of statuses) last.durationsMs[status] += bucket.durationsMs[status];
     } else buckets.push({ ...bucket, durationsMs: { ...bucket.durationsMs } });
-    previousStatus = state;
+    previousStatus = mixed ? undefined : state;
   }
   return { ...response, buckets };
 }
@@ -110,11 +120,12 @@ export function registerWorkbench(
   options: WorkbenchOptions = {},
 ): void {
   const tasks = new Set<Task>();
-  const rowSlots = new MediaBudget(options.totalRowConcurrency ?? 8);
+  const rowSlots = new MediaBudget(options.totalRowConcurrency ?? 8, options.mediaBusy);
   let closed = false;
   let lastDiagnosticAt = -Infinity;
   app.get('/api/workbench', async (request, reply) => {
     const query = querySchema.parse(request.query);
+    const buckets = query.overview ? Math.min(query.buckets, MAX_DIRECTORY_BUCKETS) : query.buckets;
     reply.header('cache-control', 'private, no-store');
     if (closed) return reply.code(503).send({ error: 'workbench_unavailable' });
     if (tasks.size >= (options.maxRequests ?? 4))
@@ -181,7 +192,7 @@ export function registerWorkbench(
               subjectId,
               query.from,
               query.to,
-              query.buckets,
+              buckets,
               query.protection?.includes(subjectId) ?? false,
               signal,
               ...(ranges ? [ranges] : []),
@@ -197,7 +208,7 @@ export function registerWorkbench(
               ...result.coverage,
               buckets: result.coverage.buckets.filter((bucket) => bucket.coveredMs > 0),
             },
-            status: compactStatus(result.status),
+            status: compactStatus(result.status, !!query.overview),
           };
         } finally {
           release();
@@ -239,7 +250,7 @@ export function registerWorkbench(
         request.log.info({
           event: 'workbench_batch_timing',
           spanHours: (query.to - query.from) / 3600000,
-          buckets: query.buckets,
+          buckets,
           rowsRequested: query.ids.length,
           rowsAdmitted,
           rowsBuilt,

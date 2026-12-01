@@ -96,8 +96,8 @@ export class LibraryStorage {
     if (!this.journal) throw Error('LIBRARY_REQUIRES_RECOVERY');
     return this.journal.transaction(action);
   }
-  needsCheckpoint(): boolean {
-    return this.journal?.needsCheckpoint() ?? false;
+  needsCheckpoint(mediaBusy?: () => boolean): boolean {
+    return this.journal?.needsCheckpoint(mediaBusy) ?? false;
   }
   checkpoint(): Promise<void> {
     if (!this.journal) throw Error('LIBRARY_REQUIRES_RECOVERY');

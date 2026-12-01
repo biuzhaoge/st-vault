@@ -1,6 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type * as React from 'react';
-import { usePageSync, useSyncRefresh, syncReadFailure, type SyncReadResult } from './sync';
+import {
+  usePageSync,
+  useSyncClock,
+  useSyncRefresh,
+  syncReadFailure,
+  type SyncReadResult,
+} from './sync';
 import { request } from './api';
 const effects = vi.hoisted(() => [] as (() => void | (() => void))[]);
 vi.mock('react', async (original) => ({
@@ -60,6 +66,19 @@ it('starts a new scope without the background notification delay', async () => {
   mount();
   await Promise.resolve();
   expect(read).toHaveBeenCalledTimes(1);
+});
+it('samples optional visual updates on the existing clock and resumes after a clock correction', () => {
+  environment();
+  const visual = vi.fn(),
+    ordinary = vi.fn();
+  useSyncClock(visual, true, 30000);
+  useSyncClock(ordinary);
+  mount();
+  for (const at of [10000, 15000, 39000, 40000, 3000]) {
+    window.dispatchEvent(new CustomEvent('stv-clock', { detail: at }));
+  }
+  expect(ordinary.mock.calls.flat()).toEqual([10000, 15000, 39000, 40000, 3000]);
+  expect(visual.mock.calls.flat()).toEqual([10000, 40000, 3000]);
 });
 it('reads once after the first stream is ready and still compensates a later reconnection', async () => {
   environment();

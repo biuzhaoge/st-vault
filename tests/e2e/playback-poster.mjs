@@ -16,7 +16,8 @@ try {
     ['portrait.jpg', 'landscape.jpg'].map((name) => readFile(path.join(outputRoot, 'media', name))),
   );
   const hashes = covers.map((bytes) => createHash('sha256').update(bytes).digest('hex'));
-  let revision = 0;
+  let revision = 0,
+    coverReads = 0;
   browser = await chromium.launch({
     executablePath: process.env.STV_QA_BROWSER_EXECUTABLE ?? '/usr/bin/chromium',
     headless: true,
@@ -28,14 +29,15 @@ try {
   );
   const forSubject = (suffix) => (url) =>
     decodeURIComponent(url.pathname) === `/api/subjects/${subject}/${suffix}`;
-  await page.route(forSubject('cover.jpg'), (route) =>
-    route.fulfill({
+  await page.route(forSubject('cover.jpg'), (route) => {
+    coverReads++;
+    return route.fulfill({
       status: 200,
       contentType: 'image/jpeg',
       headers: { etag: `"cover-${revision}"` },
       body: covers[revision],
-    }),
-  );
+    });
+  });
   await page.route(forSubject('live'), async (route) => {
     await opening.promise;
     await route.continue();
@@ -76,8 +78,16 @@ try {
   assert.equal(waiting.filter, 'blur(5px)');
   assert.equal(waiting.transform, 'none');
 
+  const beforeClock = coverReads;
+  const now = Date.now();
+  await page.clock.setFixedTime(new Date(now + 15000));
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('stv-clock', { detail: Date.now() }));
+  });
+  await page.waitForTimeout(250);
+  assert.equal(coverReads, beforeClock, 'A heartbeat cannot re-download a recent shared poster');
   revision = 1;
-  await page.clock.setFixedTime(new Date(Date.now() + 60000));
+  await page.clock.setFixedTime(new Date(now + 60000));
   await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent('stv-clock', { detail: Date.now() }));
   });

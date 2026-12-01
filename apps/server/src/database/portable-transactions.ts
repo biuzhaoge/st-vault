@@ -615,17 +615,17 @@ export class PortableTransactions {
       requiresRecovery: this.poisoned,
     };
   }
-  needsCheckpoint(): boolean {
+  needsCheckpoint(mediaBusy?: () => boolean): boolean {
     return (
       !!this.options.publishCheckpoint &&
       !this.closing &&
       !this.poisoned &&
       !this.checkpointWork &&
       Date.now() >= this.checkpointRetryAt &&
-      (!this.currentCheckpoint || this.checkpointFailed || this.checkpointIsDue())
+      (!this.currentCheckpoint || this.checkpointFailed || this.checkpointIsDue(mediaBusy))
     );
   }
-  private checkpointIsDue(): boolean {
+  private checkpointIsDue(mediaBusy?: () => boolean): boolean {
     if (this.journalBytes < 8 * MiB && this.sequence - this.currentCheckpoint!.sequence < 65536)
       return false;
     const { interactive, playback } = this.db.stats();
@@ -634,7 +634,8 @@ export class PortableTransactions {
       this.sequence - this.currentCheckpoint!.sequence,
       this.snapshotBytes,
       Date.now() - this.checkpointAt,
-      [interactive, playback].some((p) => p.waiting > 0 || p.total > p.idle),
+      mediaBusy?.() === true ||
+        [interactive, playback].some((p) => p.waiting > 0 || p.total > p.idle),
     );
   }
   checkpoint(): Promise<void> {

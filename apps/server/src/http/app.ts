@@ -71,6 +71,7 @@ interface AppOptions {
   settings?: SettingsStore;
   socksProxy?: Pick<SocksProxySettings, 'get' | 'update' | 'signal'>;
   resources?: ResourceMonitor;
+  mediaBusy?: () => boolean;
   archiveHealth?: () => ArchiveHealthStatus;
   retryArchiveHealth?: () => Promise<void>;
   siteRoutes?: () => SiteRoutesStatus;
@@ -544,6 +545,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
   const execution = getExecutionPolicy();
   registerWorkbench(app, archive, {
+    mediaBusy: options.mediaBusy,
     maxRequests: Math.max(4, Math.min(16, Math.floor(execution.networkConcurrency / 4))),
     rowConcurrency: 3,
     totalRowConcurrency: Math.max(

@@ -14,6 +14,47 @@ interface StatusInterval {
   status: PublicStatus;
 }
 
+/** The first page establishes density and already includes the carry-in interval.
+ * For a dense overview let PostgreSQL return at most three totals per remaining
+ * cell, using the same transaction cancellation as other interactive reads. */
+async function addDenseStatus(
+  db: Pick<SqlDatabase, 'prepare'>,
+  id: string,
+  cursor: number,
+  from: number,
+  cutoff: number,
+  width: number,
+  buckets: StatusHistoryResponse['buckets'],
+): Promise<void> {
+  const totals = await db
+    .prepare(
+      `
+    WITH bounds AS (SELECT ?::bigint AS origin,?::bigint AS width,?::bigint AS cutoff),
+    spans AS (
+      SELECT greatest(i.start,b.origin) AS lo,least(i."end",b.cutoff) AS hi,i.status,b.origin,b.width
+      FROM status_intervals i CROSS JOIN bounds b
+      WHERE i.subject=? AND i.start>? AND i.start<b.cutoff AND i.status<>'UNKNOWN'
+    )
+    SELECT cell::integer AS bucket,status,
+      sum(least(hi,origin+(cell+1)*width)-greatest(lo,origin+cell*width))::bigint AS ms
+    FROM spans CROSS JOIN LATERAL generate_series((lo-origin)/width,(hi-1-origin)/width) cell
+    WHERE hi>lo GROUP BY cell,status
+  `,
+    )
+    .all<{ bucket: number; status: Exclude<PublicStatus, 'UNKNOWN'>; ms: number }>(
+      from,
+      width,
+      cutoff,
+      id,
+      cursor,
+    );
+  for (const row of totals) {
+    const durations = buckets[row.bucket].durationsMs;
+    durations[row.status] += row.ms;
+    durations.UNKNOWN -= row.ms;
+  }
+}
+
 /** The caller has checked the subject inside the same repeatable-read transaction. */
 export async function readStatusHistory(
   db: Pick<SqlDatabase, 'prepare'>,
@@ -59,7 +100,13 @@ export async function readStatusHistory(
       }
     }
     if (rows.length < pageSize) break;
-    rows = await nextPage.all<StatusInterval>(subjectId, rows[pageSize - 1].start, before);
+    const cursor = rows[pageSize - 1].start;
+    const width = duration / count;
+    if (width >= 600000 && Number.isInteger(width)) {
+      await addDenseStatus(db, subjectId, cursor, fromMs, before, width, buckets);
+      break;
+    }
+    rows = await nextPage.all<StatusInterval>(subjectId, cursor, before);
   }
   return { subjectId, fromMs, toMs, buckets };
 }

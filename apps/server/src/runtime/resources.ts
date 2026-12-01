@@ -8,6 +8,8 @@ import type { BackgroundTask } from '@st-vault/api-schema';
 import { EMPTY_DAY_SETTLE_MS } from '../archive/calendar-window.js';
 import { deploymentTimeZone } from './time-zone.js';
 
+type RoutineTask = 'retention' | 'integrity' | 'empty-days';
+
 /** Wake for a local date change if it comes before the hourly review. */
 function nextEmptyDayCheck(calendar: Intl.DateTimeFormat, now: number): number {
   let from = now - EMPTY_DAY_SETTLE_MS;
@@ -40,6 +42,7 @@ interface ResourceOptions {
   >;
   cleanEmptyDays?: boolean;
   settings: () => RuntimeSettings;
+  mediaBusy?: () => boolean;
   changed?: () => void;
   readDisk?: (root: string) => Promise<{ freeBytes: number; totalBytes: number }>;
   writeProbe?: (root: string) => Promise<void>;
@@ -82,6 +85,7 @@ export class ResourceMonitor {
   private emptyDayError: string | null = null;
   private emptyDayRunning = false;
   private emptyDayRequested = false;
+  private readonly deferredUntil = new Map<RoutineTask, number>();
   constructor(private readonly options: ResourceOptions) {}
   private nextEmptyDayRun(now: number): number {
     if (this.emptyDayRequested && this.emptyDayCursor === undefined && !this.emptyDayError)
@@ -92,6 +96,9 @@ export class ResourceMonitor {
     const disk = this.get(),
       retention = this.options.settings().retentionDays > 0,
       now = this.options.now?.() ?? Date.now();
+    const busy = this.options.mediaBusy?.();
+    const scheduled = (task: RoutineTask, due: number, urgent = false): number =>
+      Math.max(now, due, busy && !urgent ? (this.deferredUntil.get(task) ?? 0) : 0);
     return [
       {
         id: 'disk-check',
@@ -125,7 +132,10 @@ export class ResourceMonitor {
                 : 'waiting',
         lastRunAtMs: this.lastPrune || null,
         lastSuccessAtMs: this.pruneSuccess,
-        nextRunAtMs: retention && !disk.error ? Math.max(now, this.lastPrune + 60000) : null,
+        nextRunAtMs:
+          retention && !disk.error
+            ? scheduled('retention', this.lastPrune + 60000, disk.lowSpace)
+            : null,
         error: retention ? this.pruneError : null,
         detail: !retention ? 'keep-forever' : undefined,
       },
@@ -144,7 +154,9 @@ export class ResourceMonitor {
         lastRunAtMs: this.lastScrub || null,
         lastSuccessAtMs: this.scrubSuccess,
         nextRunAtMs:
-          this.options.archive.scrub && !disk.error ? Math.max(now, this.lastScrub + 60000) : null,
+          this.options.archive.scrub && !disk.error
+            ? scheduled('integrity', this.lastScrub + 60000)
+            : null,
         processed: this.checkedFiles,
         detail: 'checked-files',
         error: this.integrityError,
@@ -163,7 +175,9 @@ export class ResourceMonitor {
                     : 'waiting',
               lastRunAtMs: this.emptyDayLast,
               lastSuccessAtMs: this.emptyDaySuccess,
-              nextRunAtMs: disk.error ? null : Math.max(now, this.nextEmptyDayRun(now)),
+              nextRunAtMs: disk.error
+                ? null
+                : scheduled('empty-days', this.nextEmptyDayRun(now), this.emptyDayRequested),
               error: this.emptyDayError,
             },
           ] satisfies BackgroundTask[])
@@ -285,13 +299,32 @@ export class ResourceMonitor {
       now = this.options.now?.() ?? Date.now();
     if (settings.retentionDays === 0) this.pruneError = null;
     if (this.disk.error) return;
-    if (settings.retentionDays > 0 && now - this.lastPrune >= 60000)
+    let usedTurn = false;
+    // Under sustained load each due task still gets a turn within five minutes plus
+    // one heartbeat per competing task. An accepted deletion or low disk can run now.
+    const admit = (task: RoutineTask, urgent = false): boolean => {
+      if (!urgent && this.options.mediaBusy?.()) {
+        const deadline = this.deferredUntil.get(task) ?? now + 300_000;
+        this.deferredUntil.set(task, deadline);
+        if (usedTurn || now < deadline) return false;
+      }
+      usedTurn = true;
+      this.deferredUntil.delete(task);
+      return true;
+    };
+    if (
+      settings.retentionDays > 0 &&
+      now - this.lastPrune >= 60000 &&
+      admit('retention', this.disk.lowSpace)
+    )
       await this.prune(now, settings.retentionDays);
-    if (now - this.lastScrub >= 60000) await this.scrub(now);
+    if (this.options.archive.scrub && now - this.lastScrub >= 60000 && admit('integrity'))
+      await this.scrub(now, this.options.mediaBusy?.() ? 2 : 16);
     if (
       this.options.cleanEmptyDays &&
       this.options.archive.pruneEmptyDays &&
-      now >= this.nextEmptyDayRun(now)
+      now >= this.nextEmptyDayRun(now) &&
+      admit('empty-days', this.emptyDayRequested)
     ) {
       // The completed deletion may have emptied a date before the current scan cursor.
       if (this.emptyDayRequested) {
@@ -335,12 +368,12 @@ export class ResourceMonitor {
       });
     return this.pruning;
   }
-  private async scrub(now: number): Promise<void> {
+  private async scrub(now: number, limit = 16): Promise<void> {
     if (!this.options.archive.scrub || this.closed) return;
     if (this.scrubbing) return this.scrubbing;
     this.lastScrub = now;
     this.scrubbing = Promise.resolve()
-      .then(() => this.options.archive.scrub!({ limit: 16, delayMs: 5, cursor: this.scrubCursor }))
+      .then(() => this.options.archive.scrub!({ limit, delayMs: 5, cursor: this.scrubCursor }))
       .then((result) => {
         this.scrubCursor = result.nextCursor ?? undefined;
         this.integrityError = null;

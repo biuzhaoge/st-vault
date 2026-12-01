@@ -114,6 +114,7 @@ it('upgrades a real SQLite-format fixture without changing media, identity, priv
         failed: 0,
         completed: 0,
         oldestCreated: null,
+        oldestQueued: null,
       });
     } finally {
       await interruptedQueue.close();
@@ -138,6 +139,7 @@ it('upgrades a real SQLite-format fixture without changing media, identity, priv
         failed: 0,
         completed: 1,
         oldestCreated: 10,
+        oldestQueued: null,
       });
       queue = await ScreenshotJobs.open({
         root: queueRoot,
@@ -154,6 +156,7 @@ it('upgrades a real SQLite-format fixture without changing media, identity, priv
             failed: 0,
             completed: 2,
             oldestCreated: null,
+            oldestQueued: null,
           });
         },
         { timeout: 5000 },

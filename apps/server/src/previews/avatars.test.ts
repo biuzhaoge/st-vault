@@ -7,51 +7,58 @@ import type { Subject } from '@st-vault/api-schema';
 import { SyncClock } from '../runtime/sync-clock.js';
 const urlOf = (url: string | URL | Request) =>
   typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
-it('drains all queued portraits in one heartbeat with bounded parallel downloads', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-avatar-parallel-'));
-  const rows = Array.from(
-    { length: 17 },
-    (_, index) => ({ id: `stripchat:${index + 1}`, providerId: index + 1 }) as Subject,
-  );
-  const settings = new Map(
-    rows.map((row) => [
-      `preview.avatar-source.${row.id}`,
-      `https://static-cdn.strpst.com/avatars/${row.providerId}`,
-    ]),
-  );
-  let active = 0,
-    maximum = 0;
-  const fetch = vi.fn(async () => {
-    active++;
-    maximum = Math.max(maximum, active);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    active--;
-    return new Response(Buffer.from([255, 216, 255, 217]));
-  });
-  const service = createSubjectAvatars({
-    root,
-    concurrency: 4,
-    fetch,
-    archive: {
-      listSubjects: () => Promise.resolve(rows),
-      getSetting: (key) => Promise.resolve(settings.get(key) ?? null),
-      setSetting: (key, value) => {
-        settings.set(key, value);
-        return Promise.resolve();
+it.each([
+  [false, 4],
+  [true, 1],
+] as const)(
+  'drains all queued portraits with media pressure %s and %i download slots',
+  async (busy, slots) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'stv-avatar-parallel-'));
+    const rows = Array.from(
+      { length: 17 },
+      (_, index) => ({ id: `stripchat:${index + 1}`, providerId: index + 1 }) as Subject,
+    );
+    const settings = new Map(
+      rows.map((row) => [
+        `preview.avatar-source.${row.id}`,
+        `https://static-cdn.strpst.com/avatars/${row.providerId}`,
+      ]),
+    );
+    let active = 0,
+      maximum = 0;
+    const fetch = vi.fn(async () => {
+      active++;
+      maximum = Math.max(maximum, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active--;
+      return new Response(Buffer.from([255, 216, 255, 217]));
+    });
+    const service = createSubjectAvatars({
+      root,
+      concurrency: 4,
+      mediaBusy: () => busy,
+      fetch,
+      archive: {
+        listSubjects: () => Promise.resolve(rows),
+        getSetting: (key) => Promise.resolve(settings.get(key) ?? null),
+        setSetting: (key, value) => {
+          settings.set(key, value);
+          return Promise.resolve();
+        },
       },
-    },
-  });
-  try {
-    for (const row of rows) await service.read(row.id);
-    await service.refresh();
-    expect(fetch).toHaveBeenCalledTimes(17);
-    expect(maximum).toBe(4);
-    expect(service.status()).toMatchObject({ state: 'idle', pending: 0 });
-  } finally {
-    await service.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
+    });
+    try {
+      for (const row of rows) await service.read(row.id);
+      await service.refresh();
+      expect(fetch).toHaveBeenCalledTimes(17);
+      expect(maximum).toBe(slots);
+      expect(service.status()).toMatchObject({ state: 'idle', pending: 0 });
+    } finally {
+      await service.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 it('retries a failed portrait on the next heartbeat without another browser image read', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'stv-avatar-recovery-'));
   const image = Buffer.from([255, 216, 255, 217]);

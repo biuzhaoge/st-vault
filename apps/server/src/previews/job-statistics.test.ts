@@ -20,7 +20,8 @@ async function assertExact(db: SqlDatabase): Promise<void> {
     COUNT(*) FILTER (WHERE state IN ('pending','running')) pending,
     COUNT(*) FILTER (WHERE state='failed') failed,
     COUNT(*) FILTER (WHERE state='done') completed,
-    MIN(CASE WHEN state IN ('pending','running') THEN created END) "oldestCreated" FROM jobs`,
+    MIN(CASE WHEN state IN ('pending','running') THEN created END) "oldestCreated",
+    MIN(CASE WHEN state='pending' THEN created END) "oldestQueued" FROM jobs`,
     )
     .get();
   expect(await readJobStatistics(db)).toEqual(actual);

@@ -1,5 +1,6 @@
 import { ImageAdmission, imagePriority, type ImagePriority } from './image-admission';
 export type { ImagePriority } from './image-admission';
+export const liveCoverRefreshMs = 30000;
 export class ImagePendingError extends Error {
   constructor(readonly retryAfterMs: number) {
     super('image-pending');

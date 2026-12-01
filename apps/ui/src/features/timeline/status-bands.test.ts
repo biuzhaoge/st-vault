@@ -29,3 +29,20 @@ it('does not join across unobserved gaps and keeps ties unknown', () => {
   expect(statusBands([bucket, { ...bucket, fromMs: 20, toMs: 30 }])).toHaveLength(2);
   expect(statusBands([bucket])[0].status).toBe('UNKNOWN');
 });
+it('keeps a brief live or private observation confined to its own overview cell', () => {
+  const quiet = {
+    fromMs: 0,
+    toMs: 600000,
+    durationsMs: { PUBLIC: 0, PRIVATE: 0, OFFLINE: 600000, UNKNOWN: 0 },
+  };
+  const brief = {
+    ...quiet,
+    fromMs: 600000,
+    toMs: 1200000,
+    durationsMs: { PUBLIC: 1, PRIVATE: 2, OFFLINE: 599997, UNKNOWN: 0 },
+  };
+  const bands = statusBands([quiet, brief], true);
+  expect(bands).toHaveLength(2);
+  expect(bands[1]).toMatchObject({ status: 'OFFLINE', mixedLive: true });
+  expect(statusBands([quiet, brief])).toHaveLength(1);
+});

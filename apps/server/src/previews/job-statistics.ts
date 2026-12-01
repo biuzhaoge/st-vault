@@ -53,13 +53,15 @@ export interface JobStatistics {
   failed: number;
   completed: number;
   oldestCreated: number | null;
+  oldestQueued: number | null;
 }
 /** Counters and oldest age are read from one PostgreSQL statement snapshot. */
 export async function readJobStatistics(db: SqlDatabase): Promise<JobStatistics> {
   const row = await db
     .prepare(
       `SELECT pending+running AS pending,failed,completed,
-    (SELECT created FROM jobs WHERE state IN ('pending','running') ORDER BY created LIMIT 1) AS "oldestCreated"
+    (SELECT created FROM jobs WHERE state IN ('pending','running') ORDER BY created LIMIT 1) AS "oldestCreated",
+    CASE WHEN pending>0 THEN (SELECT created FROM jobs WHERE state='pending' ORDER BY created LIMIT 1) END AS "oldestQueued"
     FROM job_statistics WHERE id=1`,
     )
     .get<JobStatistics>();

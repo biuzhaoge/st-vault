@@ -28,6 +28,7 @@ import { ingressMemoryBytes } from './ingest/memory-config.js';
 import { createLiveProxy } from './live/index.js';
 import { resolveDataDirectory } from './runtime/data-path.js';
 import { getExecutionPolicy } from './runtime/execution-policy.js';
+import { MediaPressure } from './runtime/media-pressure.js';
 
 const moduleRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const parentManifest = path.join(moduleRoot, '..', 'package.json');
@@ -62,7 +63,8 @@ const mediaRoot = path.resolve(projectRoot, process.env.STV_MEDIA_DIR ?? 'media'
 const port = Number(process.env.STV_PORT ?? 10002);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('INVALID_PORT');
 const execution = getExecutionPolicy();
-const archive = await openArchive({ root, mediaRoot, ...execution.archive });
+const mediaPressure = new MediaPressure();
+const archive = await openArchive({ root, mediaRoot, mediaPressure, ...execution.archive });
 const libraryId = (
   JSON.parse(await readFile(path.join(mediaRoot, 'library.json'), 'utf8')) as { id: string }
 ).id;
@@ -148,6 +150,7 @@ try {
     onCoverObserved: (id, source) => previews?.observeCover?.(id, source),
   });
   accountSync = await createAccountSync({
+    mediaBusy: mediaPressure.busy,
     origin: accountSiteOrigin(process.env.STV_ACCOUNT_ORIGIN),
     clock,
     archive,
@@ -169,6 +172,8 @@ try {
   accountSync.subscribe?.(bindAccountSite);
   previews = createPreviews({
     ...execution.previews,
+    mediaBusy: mediaPressure.busy,
+    onOldestQueued: mediaPressure.setOldestScreenshot,
     fetch,
     clock,
     archive,
@@ -181,6 +186,7 @@ try {
   // Direct server runs can connect to a test database outside the application data directory.
   const databaseRoot = path.join(root, 'postgres');
   resources = new ResourceMonitor({
+    mediaBusy: mediaPressure.busy,
     clock,
     root: mediaRoot,
     dataRoot: root,
@@ -265,6 +271,7 @@ try {
   resources.start();
   const live = createLiveProxy({ ...execution.live, archive, provider, ingress: sharedIngress });
   app = await buildApp({
+    mediaBusy: mediaPressure.busy,
     clock,
     archive,
     provider,

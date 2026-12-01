@@ -1,7 +1,6 @@
 import { tr } from '../../shared/lib/i18n';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { coverImages, type ImagePriority } from '../../shared/lib/image-loader';
-import { getSyncIntervalMs } from '../../shared/lib/sync';
+import { coverImages, liveCoverRefreshMs, type ImagePriority } from '../../shared/lib/image-loader';
 import { Icon } from '../../design/Icon';
 
 export function CoverImage({
@@ -36,12 +35,14 @@ export function CoverImage({
     cover.current.src = url;
     return () => URL.revokeObjectURL(url);
   }, [src, blob]);
+  // Overscan reads the local thumbnail once. Entering the viewport promotes it.
+  const visibleRevision = priority === 'prefetch' ? 0 : revision;
   useEffect(() => {
     const controller = new AbortController();
     const transition = previous.current.src === src && previous.current.status !== status;
     previous.current = { src, status };
     const live = variant === 'cover' && (status === 'PUBLIC' || status === 'PRIVATE');
-    const maxAge = transition ? 0 : live ? getSyncIntervalMs() : 300000;
+    const maxAge = transition ? 0 : live ? liveCoverRefreshMs : 300000;
     let candidate = '',
       retry: number | undefined;
     setLoading(true);
@@ -92,7 +93,7 @@ export function CoverImage({
       controller.abort();
       window.clearTimeout(retry);
     };
-  }, [src, revision, status, priority, variant]);
+  }, [src, visibleRevision, status, priority, variant]);
   return (
     <span
       className={`track-cover-wrap${variant === 'avatar' ? ' subject-avatar' : ''}${loading && !blob ? ' is-loading' : ''}`}

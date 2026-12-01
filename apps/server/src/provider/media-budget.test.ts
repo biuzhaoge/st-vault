@@ -25,3 +25,22 @@ it('accepts the execution plan capacity while preserving FIFO cancellation and a
   expect(budget.stats()).toEqual({ active: 0, waiting: 0, limit: 64 });
   expect(() => new MediaBudget(1025)).toThrow('invalid-media-concurrency');
 });
+it('drains outstanding reads before granting one pressure slot, then restores capacity in FIFO order', async () => {
+  let busy = false;
+  const budget = new MediaBudget(3, () => busy);
+  const signal = new AbortController().signal;
+  const inFlight = await Promise.all([1, 2, 3].map(() => budget.acquire(signal)));
+  busy = true;
+  const queued = [1, 2, 3].map(() => budget.acquire(signal));
+  inFlight[0]();
+  inFlight[1]();
+  expect(budget.stats()).toEqual({ active: 1, waiting: 3, limit: 1 });
+  inFlight[2]();
+  const first = await queued[0];
+  expect(budget.stats()).toEqual({ active: 1, waiting: 2, limit: 1 });
+  busy = false;
+  first();
+  const remaining = await Promise.all(queued.slice(1));
+  expect(budget.stats()).toEqual({ active: 2, waiting: 0, limit: 3 });
+  remaining.forEach((release) => release());
+});

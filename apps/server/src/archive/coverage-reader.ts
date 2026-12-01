@@ -76,12 +76,11 @@ async function alignedMinuteCoverage(
 }
 async function coverage(
   db: SqlDatabase,
-  pendingDeletion: boolean,
   id: string,
   from: number,
   to: number,
   count: number,
-  state: { unlocated: number; revision: number },
+  state: { unlocated: number; revision: number; pending: boolean; has_minutes: boolean },
 ): Promise<CoverageResponse> {
   const buckets: CoverageBucket[] = Array.from({ length: count }, (_, i) => ({
     fromMs: from + Math.floor(((to - from) * i) / count),
@@ -97,13 +96,16 @@ async function coverage(
     unlocatedCount: state.unlocated,
     revision: state.revision,
   });
+  // Empty directory rows are common. Their indexed negative proof arrived with
+  // the subject metadata, so no aggregate round trip or fragment scan is needed.
+  if (!state.pending && !state.has_minutes) return result();
   const occupy = (bucket: CoverageBucket, lo: number, hi: number): void => {
     if (hi <= lo) return;
     bucket.coveredMs += hi - lo;
     bucket.mediaFromMs = Math.min(bucket.mediaFromMs ?? Infinity, lo);
     bucket.mediaToMs = Math.max(bucket.mediaToMs ?? -Infinity, hi);
   };
-  if (pendingDeletion) {
+  if (state.pending) {
     // Pending deletion is already absent from the logical archive. Stream the
     // remaining indexed spans until physical GC catches up; never load all IDs.
     let start = -1,
@@ -268,6 +270,7 @@ export function createCoverageReader(
     const state = await db
       .prepare(
         `SELECT s.unlocated,COALESCE((SELECT revision FROM counters WHERE id=1),0) AS revision,
+      EXISTS(SELECT 1 FROM coverage_minutes WHERE subject=s.id AND minute>=? AND minute<?) AS has_minutes,
       ${pendingDeletionSql} AS pending,
       EXISTS(SELECT 1 FROM unit_seen_ranges WHERE subject=s.id) AS seen,
       (EXISTS(${storedFavoriteUnitsSql})
@@ -279,9 +282,12 @@ export function createCoverageReader(
         unlocated: number;
         revision: number;
         pending: boolean;
+        has_minutes: boolean;
         seen: boolean;
         favorites: boolean;
       }>(
+        Math.floor(from / MINUTE) * MINUTE,
+        to,
         id,
         from,
         to,
@@ -292,7 +298,7 @@ export function createCoverageReader(
         id,
       );
     if (!state) throw Error('SUBJECT_NOT_FOUND');
-    const result = await coverage(db, state.pending, id, from, to, buckets, state);
+    const result = await coverage(db, id, from, to, buckets, state);
     const occupied = result.buckets.some((bucket) => bucket.coveredMs > 0);
     const viewing =
       occupied && state.seen
@@ -336,12 +342,21 @@ export async function readWorkbenchHistory(
       coverage: await readCoverage(input),
       status: await readStatusHistory(db, subjectId, fromMs, toMs, buckets),
     };
-  const total = ranges.reduce((sum, span) => sum + span.toMs - span.fromMs, 0);
+  let remainingMs = ranges.reduce((sum, span) => sum + span.toMs - span.fromMs, 0);
+  let remainingBuckets = Math.max(buckets, ranges.length);
   const slices: CoverageResponse[] = [],
     status: StatusHistoryBucket[] = [];
-  for (const { fromMs: from, toMs: to } of ranges) {
+  for (const [index, { fromMs: from, toMs: to }] of ranges.entries()) {
     const span = to - from;
-    const count = Math.min(span, Math.max(1, Math.round((buckets * span) / total)));
+    // Carry rounding into the next slice, reserving a cell for each later date.
+    const available = remainingBuckets - (ranges.length - index - 1);
+    const count = Math.min(
+      span,
+      available,
+      Math.max(1, Math.round((remainingBuckets * span) / remainingMs)),
+    );
+    remainingMs -= span;
+    remainingBuckets -= count;
     slices.push(await readCoverage({ ...input, from, to, buckets: count }));
     status.push(...(await readStatusHistory(db, subjectId, from, to, count)).buckets);
   }

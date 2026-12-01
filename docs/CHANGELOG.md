@@ -1,5 +1,21 @@
 # 更新日志 · Changelog
 
+## 0.3.3
+
+### 中文
+
+- 提高多路录制和截图的调度优先级。截图有空闲解码槽就开始处理；分片落盘变慢或截图积压时，目录查询和后台维护会减少并发。
+- 列表时间线按跨度汇总并复用半天数据块，平移只补缺失时段。从一天扩展到多天时，新时段显示加载扫光。短录像和短时状态变化仍有标记，选区播放和截图定位保留原始精度。
+- 监控墙与普通播放器共享观看名额，满额时显示封面，空位释放后自动接入。四核容器合计可观看四路，录制和截图独立调度。
+- 合并直播封面更新，减少面板轮询及繁忙时的例行巡检。从 0.3.2 升级继续使用现有 data 和 media 挂载。
+
+### English
+
+- Concurrent recording and screenshots take priority. An available decoder can start a queued screenshot immediately. Slow recording writes or a growing screenshot queue reduce concurrent directory reads and background maintenance.
+- The directory timeline adjusts detail to the displayed time span and reuses half-day blocks when panning. Expanding from one day to several shows a loading sweep over the new range. Short recordings and status changes stay visible, and playback selections and screenshot seeking retain their original precision.
+- The monitor wall and regular player share live viewing slots. Waiting rooms display a cover and start when a slot opens. A four-core container supports four simultaneous views. Recording and screenshots run independently.
+- Live cover updates are coalesced, panels poll less often, and routine checks yield under load. Upgrades from 0.3.2 reuse the existing data and media mounts.
+
 ## 0.3.2
 
 ### 中文

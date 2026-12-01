@@ -135,7 +135,8 @@ export async function ffmpegRuntime() {
   };
 }
 
-export async function generateMedia(runtime) {
+export async function generateMedia(runtime, seconds = 10) {
+  assert(Number.isInteger(seconds) && seconds >= 2 && seconds <= 180 && seconds % 2 === 0);
   const directory = path.join(outputRoot, 'media');
   await mkdir(directory, { recursive: true });
   const base = [
@@ -156,7 +157,7 @@ export async function generateMedia(runtime) {
       '-i',
       'testsrc2=size=640x360:rate=24',
       '-t',
-      '10',
+      String(seconds),
       '-an',
       '-c:v',
       'libx264',
@@ -216,8 +217,15 @@ export async function generateMedia(runtime) {
     durationSeconds: Number(match[1]),
   }));
   const durationSeconds = segments.reduce((sum, segment) => sum + segment.durationSeconds, 0);
-  assert(segments.length >= 4 && segments.length <= 6, 'Synthetic HLS must contain 4–6 fragments');
-  assert(durationSeconds >= 8 && durationSeconds <= 12, 'Synthetic HLS must span 8–12 seconds');
+  assert.equal(
+    segments.length,
+    seconds / 2,
+    'Synthetic HLS must contain every two-second fragment',
+  );
+  assert(
+    Math.abs(durationSeconds - seconds) < 0.1,
+    'Synthetic HLS must span the requested duration',
+  );
   const files = new Map();
   for (const name of [
     'init.mp4',

@@ -3,6 +3,48 @@ import { ResourceMonitor } from './resources.js';
 import { defaultRuntimeSettings } from './settings.js';
 import { SyncClock } from './sync-clock.js';
 describe('storage budgets and retention ownership', () => {
+  it('defers routine scans under media pressure, keeps low-space retention and eventually advances every cursor', async () => {
+    let now = 10_000_000;
+    let freeBytes = 500;
+    const pruneBefore = vi.fn(),
+      scrub = vi.fn().mockResolvedValue({ checked: 1, nextCursor: 'next' });
+    const pruneEmptyDays = vi.fn().mockResolvedValue(null);
+    const monitor = new ResourceMonitor({
+      root: '/media',
+      archive: { pruneBefore, scrub, pruneEmptyDays },
+      cleanEmptyDays: true,
+      mediaBusy: () => true,
+      settings: () => ({ ...defaultRuntimeSettings, retentionDays: 1, minFreeBytes: 100 }),
+      readDisk: () => Promise.resolve({ freeBytes, totalBytes: 1000 }),
+      writeProbe: () => Promise.resolve(),
+      now: () => now,
+    });
+    try {
+      await monitor.check();
+      expect(monitor.canRecord()).toBe(true);
+      expect([
+        pruneBefore.mock.calls.length,
+        scrub.mock.calls.length,
+        pruneEmptyDays.mock.calls.length,
+      ]).toEqual([0, 0, 0]);
+      freeBytes = 80;
+      now += 5000;
+      await monitor.check();
+      expect(monitor.canRecord()).toBe(false);
+      expect(pruneBefore).toHaveBeenCalledOnce();
+      expect(scrub).not.toHaveBeenCalled();
+      freeBytes = 500;
+      for (let tick = 0; tick < 75; tick++) {
+        now += 5000;
+        await monitor.check();
+      }
+      expect(pruneBefore.mock.calls.length).toBeGreaterThan(1);
+      expect(scrub).toHaveBeenCalledWith({ limit: 2, delayMs: 5, cursor: undefined });
+      expect(pruneEmptyDays).toHaveBeenCalledOnce();
+    } finally {
+      await monitor.close();
+    }
+  });
   it('resumes empty date cleanup on its own schedule even with keep-forever recordings', async () => {
     let now = 200000000,
       freeBytes = 50;

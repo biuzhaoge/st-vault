@@ -39,11 +39,11 @@ export class Metadata {
   >();
   private readonly ready: Promise<void>;
   private readonly worker: Worker;
-  constructor(root: string, worker?: Worker, mediaRoot?: string) {
+  constructor(root: string, worker?: Worker, mediaRoot?: string, mediaPressure?: BigInt64Array) {
     this.worker =
       worker ??
       new Worker(new URL('./metadata-worker.mjs', import.meta.url), {
-        workerData: { root, mediaRoot },
+        workerData: { root, mediaRoot, mediaPressure },
         execArgv: [],
       });
     this.exited = new Promise((resolve) => this.worker.once('exit', () => resolve()));
@@ -171,9 +171,6 @@ export class Metadata {
       // The transfer owns a MessageChannel through the RPC's lifetime.
       cancellation?.abort();
     })) as T;
-  }
-  foregroundBusy(): boolean {
-    return this.reads - this.backgroundReads >= 2;
   }
   stats(): { pending: number; readPending: number; oldestRpcMs: number } {
     const now = performance.now();

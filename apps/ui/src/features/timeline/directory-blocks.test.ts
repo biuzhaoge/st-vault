@@ -1,0 +1,170 @@
+import { expect, it, vi } from 'vitest';
+import { DirectoryBlocks } from './directory-blocks';
+import type { WorkbenchResponse } from './track-data';
+import {
+  beginDeletionProjection,
+  clearDeletionProjections,
+} from '../../shared/lib/deletion-projection';
+
+const half = 12 * 3600000;
+const width = 600000;
+function packet(ids: string[], fromMs: number, toMs: number): WorkbenchResponse {
+  return {
+    rows: ids.map((subjectId) => {
+      const chunks = Array.from({ length: (toMs - fromMs) / half }, (_, i) => fromMs + i * half);
+      return {
+        subjectId,
+        coverage: {
+          subjectId,
+          fromMs,
+          toMs,
+          revision: 3,
+          unlocatedCount: 0,
+          favoriteSpans: [{ fromMs: fromMs + 1, toMs: toMs - 1 }],
+          buckets: chunks.map((lo) => ({
+            fromMs: lo,
+            toMs: lo + width,
+            coveredMs: 1,
+            segmentCount: 1,
+            mediaFromMs: lo + 1,
+            mediaToMs: lo + 2,
+          })),
+        },
+        status: {
+          subjectId,
+          fromMs,
+          toMs,
+          buckets: chunks.map((lo) => ({
+            fromMs: lo,
+            toMs: lo + half,
+            durationsMs: { UNKNOWN: half - 1, PUBLIC: 1, PRIVATE: 0, OFFLINE: 0 },
+          })),
+        },
+      };
+    }),
+  };
+}
+it('reuses only complete matching blocks and preserves short evidence and time-scoped invalidation', async () => {
+  const fetch = vi.fn((ids: string[], from: number, to: number) =>
+    Promise.resolve(packet(ids, from, to)),
+  );
+  const blocks = new DirectoryBlocks(fetch);
+  const read = (from: number, to: number, ids = ['a', 'b']) =>
+    blocks.read(ids, from, to, (to - from) / width, new AbortController().signal);
+  await read(0, 2 * half);
+  const shifted = await read(half, 3 * half);
+  expect(fetch.mock.calls.map(([, from, to]) => [from, to])).toEqual([
+    [0, 2 * half],
+    [2 * half, 3 * half],
+  ]);
+  expect(shifted.rows[0].coverage.buckets.map((b) => b.mediaFromMs)).toEqual([
+    half + 1,
+    2 * half + 1,
+  ]);
+  expect(shifted.rows[0].coverage.favoriteSpans).toContainEqual({
+    fromMs: half,
+    toMs: 2 * half - 1,
+  });
+  expect(shifted.rows[0].status.buckets[0].durationsMs.PUBLIC).toBe(1);
+  blocks.invalidate(['b'], { fromMs: half + 1, toMs: half + 2 });
+  await read(0, 2 * half);
+  expect(fetch.mock.calls.at(-1)).toEqual(expect.arrayContaining([['b'], half, 2 * half]));
+  blocks.invalidate();
+  await read(0, 2 * half);
+  expect(fetch.mock.calls.at(-1)).toEqual(expect.arrayContaining([['a', 'b'], 0, 2 * half]));
+});
+it('discards an in-flight cache fill after a matching edit and bounds block retention', async () => {
+  let finish!: () => void;
+  const fetch = vi.fn((ids: string[], from: number, to: number) =>
+    Promise.resolve(packet(ids, from, to)),
+  );
+  fetch.mockImplementationOnce(async (...args) => {
+    await new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    return packet(...args);
+  });
+  const blocks = new DirectoryBlocks(fetch, 2);
+  const read = (i: number) =>
+    blocks.read(['a'], i * half, (i + 1) * half, half / width, new AbortController().signal);
+  const pending = read(0);
+  blocks.invalidate(['a']);
+  finish();
+  await pending;
+  for (const i of [0, 1, 2, 0]) await read(i);
+  expect(fetch).toHaveBeenCalledTimes(5);
+});
+it.each(['coverage', 'status'] as const)(
+  'retains a server %s bucket crossing a cache boundary once, including next to a reusable block',
+  async (kind) => {
+    const fetch = vi.fn((ids: string[], from: number, to: number) => {
+      const result = packet(ids, from, to);
+      if (to - from > half) {
+        const row = result.rows[0];
+        if (kind === 'coverage')
+          row.coverage.buckets = [{ fromMs: from, toMs: to, coveredMs: 2, segmentCount: 2 }];
+        else
+          row.status.buckets = [
+            {
+              fromMs: from,
+              toMs: to,
+              durationsMs: { PRIVATE: 2, PUBLIC: 0, OFFLINE: 0, UNKNOWN: to - from - 2 },
+            },
+          ];
+      }
+      return Promise.resolve(result);
+    });
+    const blocks = new DirectoryBlocks(fetch);
+    const read = (lo: number, hi: number) =>
+      blocks.read(['a'], lo, hi, (hi - lo) / width, new AbortController().signal);
+    await read(0, half);
+    const [row] = (await read(0, 3 * half)).rows;
+    expect(row[kind].buckets.map((bucket) => [bucket.fromMs, bucket.toMs])).toEqual([
+      [0, kind === 'coverage' ? width : half],
+      [half, 3 * half],
+    ]);
+    await read(half, 2 * half);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  },
+);
+it('keeps unread media from adjoining blocks and bypasses cached colors for a pending unliked deletion', async () => {
+  const fetch = vi.fn((ids: string[], from: number, to: number) => {
+    const result = packet(ids, from, to);
+    if (from === half) {
+      const coverage = result.rows[0].coverage;
+      coverage.revision = 4;
+      coverage.seenSpans = [{ fromMs: half + 1, toMs: half + 3 }];
+      coverage.unreadSpans = [{ fromMs: half + 2, toMs: half + 3 }];
+      coverage.favoriteSpans = [{ fromMs: half + 1, toMs: half + 2 }];
+    }
+    return Promise.resolve(result);
+  });
+  const blocks = new DirectoryBlocks(fetch);
+  const read = (lo: number, hi: number) =>
+    blocks.read(['a'], lo, hi, (hi - lo) / width, new AbortController().signal);
+  await read(0, half);
+  const { coverage } = (await read(0, 2 * half)).rows[0];
+  expect(coverage.seenSpans).toEqual([{ fromMs: half + 1, toMs: half + 3 }]);
+  expect(coverage.revisionSpans).toEqual([
+    { fromMs: 0, toMs: half, revision: 3 },
+    { fromMs: half, toMs: 2 * half, revision: 4 },
+  ]);
+  expect(coverage.unreadSpans).toEqual([
+    { fromMs: 1, toMs: 2 },
+    { fromMs: half + 2, toMs: half + 3 },
+  ]);
+  expect(coverage.favoriteSpans).toContainEqual({ fromMs: half + 1, toMs: half + 2 });
+  beginDeletionProjection(
+    'delete',
+    'a',
+    { kind: 'range', mode: 'unliked', fromMs: 0, toMs: half },
+    [{ fromMs: 0, toMs: half }],
+    [],
+  );
+  try {
+    await read(0, 2 * half);
+    expect(fetch.mock.calls.at(-1)?.slice(0, 3)).toEqual([['a'], 0, 2 * half]);
+  } finally {
+    clearDeletionProjections();
+  }
+});

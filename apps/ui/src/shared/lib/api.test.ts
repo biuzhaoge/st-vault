@@ -32,6 +32,31 @@ it('distinguishes a read deadline from intentional scope cancellation', async ()
   controller.abort();
   await cancelled;
 });
+it('keeps a capacity wait idle past the mutation deadline until its consumer leaves', async () => {
+  vi.useFakeTimers();
+  const fetcher = vi.fn(
+    (_path: string, options: RequestInit) =>
+      new Promise((_resolve, reject) =>
+        options.signal!.addEventListener('abort', () =>
+          reject(new DOMException('Aborted', 'AbortError')),
+        ),
+      ),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  const controller = new AbortController();
+  const cancelled = expect(
+    request('/api/reservation', {
+      method: 'POST',
+      operation: 'reservation',
+      signal: controller.signal,
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(fetcher.mock.calls[0][1].signal?.aborted).toBe(false);
+  controller.abort();
+  await cancelled;
+  expect(fetcher).toHaveBeenCalledOnce();
+});
 it.each(['POST', 'DELETE'])(
   'bounds %s transport waits without replaying uncertain writes',
   async (method) => {

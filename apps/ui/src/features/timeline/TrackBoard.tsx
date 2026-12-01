@@ -37,9 +37,10 @@ import { useRowMotion } from '../directory/use-row-motion';
 import { DirectoryRowNumber, RecordingMode } from '../directory/RecordingMode';
 import { UnfollowButton } from '../directory/UnfollowButton';
 import { useSyncClock } from '../../shared/lib/sync';
+import { liveCoverRefreshMs } from '../../shared/lib/image-loader';
 import { TimeRangeControl } from './TimeRangeControl';
 import { indicateRow, panTimeline, joinTimelinePan } from '../../design/motion';
-import { TimelineBands, TimelineRails, type TrackData } from './TimelineBands';
+import { TimelineBands, TimelineRails, TrackLoading, type TrackData } from './TimelineBands';
 import { snapCoverageRange } from './selection-range';
 import { calendarDivisions } from './ruler';
 import { TrackGestureSession, type TrackGesture } from './track-gesture';
@@ -358,7 +359,10 @@ const TrackRow = memo(function TrackRow({
           ) : (
             <TimelineRails />
           )}
-          <span className="track-loading" aria-hidden="true" />
+          <TrackLoading
+            cached={trackState === 'loading' ? data?.coverage : undefined}
+            scale={scale}
+          />
         </div>
         {trackState === 'failed' && <small className="track-placeholder">{tr('读取失败')}</small>}
       </div>
@@ -419,7 +423,11 @@ export function TrackBoard({
   const scale = useMemo(() => calendar.scale(fromMs, toMs), [calendar, fromMs, toMs]);
   const [viewport, setViewport] = useState({ top: 0, height: 500 });
   const [scrolling, setScrolling] = useState(false);
-  const scrollPace = useRef({ active: false, settle: undefined as number | undefined });
+  const scrollPace = useRef({
+    active: false,
+    lastAt: -Infinity,
+    settle: undefined as number | undefined,
+  });
   const mountedRows = useRef({ start: 0, end: 0 });
   // Native scrolling owns pixels; React only needs changes to the visible row set.
   const nativeViewport = useRef(viewport);
@@ -592,7 +600,7 @@ export function TrackBoard({
   // The calendar includes today's remaining empty hours. Keep its full range:
   // clipping only the right edge to now can invert an upcoming half-day window.
   const { fromMs: queryFrom, toMs: queryTo } = aggregateWindow({ fromMs, toMs }, 5000);
-  const buckets = directoryBucketCount({ fromMs: queryFrom, toMs: queryTo }, rulerWidth);
+  const buckets = directoryBucketCount(scale.duration);
   const trackPlan = {
     visible: visibleIds,
     fromMs: queryFrom,
@@ -603,9 +611,13 @@ export function TrackBoard({
   const trackData = useTrackData(trackPlan);
   const presentationView = `${filterKey}:${fromMs}:${toMs}`;
   const presentation = useTrackPresentation(trackData, presentationView, trackPlan);
-  useSyncClock(() => {
-    if (!scrollPace.current.active) setCoverRevision((n) => n + 1);
-  });
+  useSyncClock(
+    () => {
+      if (!scrollPace.current.active) setCoverRevision((n) => n + 1);
+    },
+    true,
+    liveCoverRefreshMs,
+  );
   const rows = subjects.slice(start, end);
   const targetAt = (element: HTMLElement, clientX: number): number => {
     const box = element.getBoundingClientRect();
@@ -923,11 +935,16 @@ export function TrackBoard({
           const last = Math.ceil((next.top + next.height) / SUBJECT_ROW_HEIGHT);
           const delta = next.top - previousViewport.top;
           const pace = scrollPace.current;
-          const changesRows =
-            first !== Math.floor(previousViewport.top / SUBJECT_ROW_HEIGHT) ||
-            last !==
-              Math.ceil((previousViewport.top + previousViewport.height) / SUBJECT_ROW_HEIGHT);
-          const moving = delta !== 0 && (pace.active || changesRows);
+          const at = performance.now();
+          const distance = Math.abs(delta);
+          const elapsed = Math.max(8, at - pace.lastAt);
+          if (delta) pace.lastAt = at;
+          // A gentle one-row reveal can start immediately. A jump or a stream
+          // of fast compositor frames should admit only its final viewport.
+          const fast =
+            distance >= SUBJECT_ROW_HEIGHT * 0.6 ||
+            (elapsed < SCROLL_SETTLE_MS && distance / elapsed >= SUBJECT_ROW_HEIGHT / 100);
+          const moving = delta !== 0 && (pace.active || fast);
           const enteringScroll = moving && !pace.active;
           if (moving) {
             scrollDirection.current = Math.sign(delta);
@@ -1001,7 +1018,7 @@ export function TrackBoard({
                 rowNumber={rowIndex + 1}
                 data={track?.data}
                 trackState={
-                  track
+                  track && !track.partial
                     ? 'ready'
                     : !visible || scrolling
                       ? 'idle'

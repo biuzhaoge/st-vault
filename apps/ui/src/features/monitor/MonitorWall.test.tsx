@@ -3,6 +3,7 @@ import type * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import { useSyncClock } from '../../shared/lib/sync';
+import { liveCoverRefreshMs } from '../../shared/lib/image-loader';
 import type * as TileModule from './MonitorTile';
 import { MonitorWall, releaseMonitorStreams } from './MonitorWall';
 
@@ -77,7 +78,7 @@ it('uses one synchronization heartbeat for all visible monitor covers', () => {
   vi.mocked(useSyncClock).mockClear();
   wall([subject(1, 'PUBLIC', 1000), subject(2, 'PRIVATE', 2000)]);
   expect(useSyncClock).toHaveBeenCalledOnce();
-  expect(useSyncClock).toHaveBeenCalledWith(expect.any(Function), true);
+  expect(useSyncClock).toHaveBeenCalledWith(expect.any(Function), true, liveCoverRefreshMs);
 });
 
 it('starts every release immediately and waits for the remaining streams after a failure', async () => {

@@ -34,20 +34,22 @@ try {
   );
   await routes.route(page, '**/api/workbench?**', async (route) => {
     await timelineGate;
-    const ids = new URL(route.request().url()).searchParams.get('ids')?.split(',') ?? [];
+    const query = new URL(route.request().url()).searchParams;
+    const ids = query.get('ids')?.split(',') ?? [];
     if (firstTrackGate && ids.includes(firstTrackGate.id)) await firstTrackGate.ready;
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
     const packet = await response.json();
     for (const { coverage, status } of packet.rows) {
-      const step = (coverage.toMs - coverage.fromMs) / 720;
-      coverage.buckets = Array.from({ length: 720 }, (_, index) => ({
+      const count = Number(query.get('buckets'));
+      const step = (coverage.toMs - coverage.fromMs) / count;
+      coverage.buckets = Array.from({ length: count }, (_, index) => ({
         fromMs: coverage.fromMs + index * step,
         toMs: coverage.fromMs + (index + 0.8) * step,
         coveredMs: step * (index % 2 ? 0.3 : 0.7),
         segmentCount: 1,
       }));
-      status.buckets = Array.from({ length: 720 }, (_, index) => ({
+      status.buckets = Array.from({ length: count }, (_, index) => ({
         fromMs: status.fromMs + index * step,
         toMs: status.fromMs + (index + 1) * step,
         durationsMs: {
@@ -261,7 +263,11 @@ try {
           )
             interruptions.push(id);
         }
-        if (node.dataset.scrolling === 'true') wait = false;
+        if (
+          node.dataset.scrolling === 'true' ||
+          (wait === 'slow' && visible.some((row) => !retained.has(row.dataset.subjectId)))
+        )
+          wait = false;
         else if (!wait) {
           const entering = visible.filter((row) => !retained.has(row.dataset.subjectId));
           const previousLength = order.length;
@@ -378,16 +384,13 @@ try {
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
   assert.equal(await lane.getAttribute('data-track-state'), 'loading');
-  for (const id of lowerIds) {
-    assert.equal(
-      await scroller
-        .locator(`[data-subject-id="${id}"] .track-lane`)
-        .getAttribute('data-track-state'),
-      'loading',
-      'A faster lower row waits for the top batch',
-    );
-  }
   await observeReveal(false);
+  // Hold the first response beyond the ordering grace. A completed lower row
+  // must become usable while the first row continues showing its loading sweep.
+  await scroller
+    .locator(`[data-subject-id="${lowerIds[0]}"] .track-lane[data-track-state="ready"]`)
+    .waitFor();
+  assert.equal(await lane.getAttribute('data-track-state'), 'loading');
   releaseFirstTrack();
   await lane.locator('.track-clip').waitFor();
   assert.equal(await lane.getAttribute('aria-busy'), 'false');
@@ -399,7 +402,10 @@ try {
   );
   await lane.locator('.track-loading').waitFor({ state: 'hidden' });
   assert.deepEqual(await lane.boundingBox(), beforeHydration, 'The tracks reveal in place');
-  await assertRevealOrder(visibleIds);
+  await page.waitForFunction(
+    (ids) => ids.every((id) => window.__trackRevealOrder.includes(id)),
+    visibleIds,
+  );
   // A later heartbeat/render must not restore an obsolete row-quantized pixel offset.
   await page.waitForTimeout(5500);
   const settledReads = timelineReads.slice(beforeScroll).flat();
@@ -409,16 +415,25 @@ try {
     .locator(`.track-row[data-subject-id="${visibleIds[0]}"]`)
     .evaluate((row) => row.previousElementSibling?.dataset.subjectId);
   assert.ok(previousId && !settledReads.includes(previousId));
+  const rowBoundary = target - (target % 72);
+  await visit(rowBoundary + 1);
   firstTrackGate = {
     id: previousId,
     ready: new Promise((resolve) => {
       releaseFirstTrack = resolve;
     }),
   };
-  await observeReveal(true);
-  await scroller.evaluate((node, top) => {
+  await observeReveal('slow');
+  const paused = await scroller.evaluate(async (node, top) => {
     node.scrollTop = top;
-  }, target - 72);
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return node.dataset.scrolling;
+  }, rowBoundary - 1);
+  assert.equal(
+    paused,
+    'false',
+    'Two pixels into a new row starts normal visible loading immediately',
+  );
   const enteringLane = scroller.locator(`.track-row[data-subject-id="${previousId}"] .track-lane`);
   await enteringLane.locator('.track-loading').waitFor();
   const partialIds = await viewportIds();

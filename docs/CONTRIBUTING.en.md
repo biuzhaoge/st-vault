@@ -97,6 +97,8 @@ Old images cannot read the new format or reverse-apply new writes. Cross-format 
 
 ## Performance limits and diagnostics
 
+Run `node scripts/benchmarks/media-priority.mjs overview` in the isolated QA image for the six-stream comparison. Use the same four-CPU, 2 GiB, `--network none` limits for both versions. Mount the same benchmark scripts and media generator in the previous image and select `baseline`. Each recorder receives and commits 62 two-second fragments published at 600 ms intervals. Each of 24 cycles opens one day, expands to a week, pans half a day and scrolls. View time ends when six visible rows have data. The benchmark also records screenshot claim delay, first fragment commit to JPEG publication, cgroup CPU and block-device counters, and PostgreSQL WAL. Fixture creation and database shutdown are outside the measurement window. The final argument selects one or two simultaneous directory clients. STV_QA_DECODE_FFMPEG can point to the same release decoder in both images. Alternate the order of the images between paired runs. [Linux cgroup counters](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#io-interface-files)
+
 Use synthetic data from `scripts/benchmarks`, recording CPU/memory limits, storage, sample sizes, warmup and measurement scope. Logs separate pool wait, SQL execution and RPC round-trip time; do not attribute all waiting to SQL. Run the real-network probes in `scripts/diagnostics` explicitly, separate from the default offline tests.
 
 - `http_completed` includes the final status, route template, request ID and duration. A 5xx response is logged at error level, including when the handler returns it directly. Recovery responses return to info level.

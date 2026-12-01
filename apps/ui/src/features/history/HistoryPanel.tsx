@@ -85,7 +85,7 @@ export function HistoryPanel({
     },
     active,
     '',
-    { onClock: true },
+    { onClock: true, clockIntervalMs: 300000 },
   );
   const olderRequest = useRef<AbortController | null>(null);
   const olderAnchor = useRef<number | null>(null);

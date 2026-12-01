@@ -20,7 +20,7 @@ export function PlayerHeading({
     },
     !!subject,
     '',
-    { onClock: true },
+    { onClock: true, clockIntervalMs: 300000 },
   );
   if (!subject) return <></>;
   return (

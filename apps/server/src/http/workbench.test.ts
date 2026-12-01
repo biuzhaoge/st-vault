@@ -62,6 +62,72 @@ function gate(): { promise: Promise<void>; release: () => void } {
   return { promise, release };
 }
 describe('bounded batched workbench reads', () => {
+  it('caps directory detail independently of the requested focus precision', async () => {
+    const archive = basic();
+    const app = appFor(archive);
+    try {
+      const precise = url.replace('buckets=360', 'buckets=720');
+      await app.inject(precise + '&overview=1');
+      await app.inject(precise);
+      expect(vi.mocked(archive.workbenchRow).mock.calls.map((call) => call[3])).toEqual([180, 720]);
+    } finally {
+      await app.close();
+    }
+  });
+  it('keeps status totals on half-day boundaries for reusable directory blocks', async () => {
+    const half = 12 * 3600000;
+    const app = appFor({
+      workbenchRow: (id) =>
+        Promise.resolve({
+          coverage: coverage(id),
+          status: {
+            subjectId: id,
+            fromMs: 0,
+            toMs: 2 * half,
+            buckets: [0, half].map((fromMs) => ({
+              fromMs,
+              toMs: fromMs + half,
+              durationsMs: { UNKNOWN: 0, PUBLIC: half, PRIVATE: 0, OFFLINE: 0 },
+            })),
+          },
+        }),
+    });
+    try {
+      const response = await app.inject(
+        '/api/workbench?ids=stripchat:1&from=0&to=' + 2 * half + '&buckets=144&overview=1',
+      );
+      expect(response.statusCode).toBe(200);
+      expect(
+        response.json<{ rows: { status: StatusHistoryResponse }[] }>().rows[0].status.buckets,
+      ).toHaveLength(2);
+    } finally {
+      await app.close();
+    }
+  });
+  it('serializes aggregate row reads across requests during media pressure', async () => {
+    let active = 0,
+      peak = 0;
+    const app = appFor(
+      {
+        workbenchRow: async (id) => {
+          active++;
+          peak = Math.max(active, peak);
+          await tick();
+          active--;
+          return rowData(id);
+        },
+      },
+      { mediaBusy: () => true },
+    );
+    try {
+      await Promise.all(
+        [1, 2].map(() => app.inject(url.replace('stripchat:1', 'stripchat:1,stripchat:2'))),
+      );
+      expect(peak).toBe(1);
+    } finally {
+      await app.close();
+    }
+  });
   it('submits one cancellable archive read for each admitted subject', async () => {
     const app = Fastify();
     const workbenchRow = vi.fn((id: string) =>

@@ -5,6 +5,7 @@ import type { ViewWindow } from './range-control';
 import { trackData, type TrackData } from './track-data';
 import { TrackLoader, type TrackPlan } from './track-loader';
 import { readWorkbench } from './workbench-read';
+import { DirectoryBlocks } from './directory-blocks';
 
 const trackTopics: SyncTopic[] = ['timeline', 'subjects', 'personal', 'seen'];
 
@@ -12,18 +13,13 @@ export function useTrackData(plan: Omit<TrackPlan, 'revision'>): TrackLoader {
   const [revision, setRevision] = useState(0);
   const [, changed] = useReducer((value: number) => value + 1, 0),
     loader = useRef<TrackLoader | null>(null);
+  const [blocks] = useState(() => new DirectoryBlocks(readWorkbench));
   loader.current ??= new TrackLoader(
     async (ids, current, signal) => {
-      const packet = await readWorkbench(
-        ids,
-        current.fromMs,
-        current.toMs,
-        current.buckets,
-        signal,
-      );
+      const packet = await blocks.read(ids, current.fromMs, current.toMs, current.buckets, signal);
       return packet.rows.map((row) => ({
         subjectId: row.subjectId,
-        data: trackData(row),
+        data: trackData(row, true),
       }));
     },
     () => startTransition(changed),
@@ -47,6 +43,7 @@ export function useTrackData(plan: Omit<TrackPlan, 'revision'>): TrackLoader {
   useSyncRefresh(
     trackTopics,
     (_signal, change) => {
+      blocks.invalidate(change?.timelineSubjectIds, change?.timelineWindow);
       if (change?.timelineSubjectIds)
         loader.current?.invalidate(change.timelineSubjectIds, change.timelineWindow);
       else setRevision((value) => value + 1);

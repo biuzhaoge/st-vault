@@ -87,7 +87,6 @@ export type MediaChange =
 export type UnfollowedSubjectResult = 'retained' | 'purged' | 'missing' | 'stale';
 export interface ArchivePort {
   /** Background source/maintenance reads must not consume playback execution reserves. */
-  foregroundBusy?(): boolean;
   withBackgroundReads?<T>(action: () => Promise<T>): Promise<T>;
   emptyRecordingDays?(at?: number, signal?: AbortSignal): Promise<MediaTimeRange[]>;
   pruneEmptyDays?(at: number, from?: number): Promise<number | null>;

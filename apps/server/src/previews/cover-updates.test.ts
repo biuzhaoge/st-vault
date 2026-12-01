@@ -2,7 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import type { SyncClock } from '../runtime/sync-clock.js';
+import { SyncClock } from '../runtime/sync-clock.js';
+import { createProvider } from '../provider/index.js';
 import { createPreviews } from './index.js';
 import { accountAvatarSource } from '../provider/account-profile.js';
 import type { Subject } from '@st-vault/api-schema';
@@ -114,6 +115,66 @@ it('recovers a failed static CDN through the image mirror and skips the cached v
     ]);
   } finally {
     await previews.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('samples the latest live status cover on the shared heartbeat even after observations stop', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-live-cover-sample-'));
+  let now = 1_000_000,
+    stamp = 101;
+  const clock = new SyncClock({ intervalMs: () => 60_000, now: () => now });
+  const f = fixture();
+  const previews = createPreviews({ ...f, clock, now: () => now, cacheRoot: root });
+  const provider = createProvider({
+    origin: 'https://site.invalid',
+    fetch: () =>
+      Promise.resolve(
+        Response.json({
+          models: [
+            { id: 42, isLive: !!stamp, status: stamp ? 'public' : 'off', snapshotTimestamp: stamp },
+          ],
+        }),
+      ),
+    onCoverObserved: (id, source) => previews.observeCover!(id, source),
+  });
+  const version = () => f.archive.getSetting('preview.cover-source.42');
+  const live = (revision: number) => `https://img.doppiocdn.org/snapshot/42/${revision}`;
+  const downloads = () =>
+    f.fetch.mock.calls
+      .map(([input]) => addressOf(input))
+      .filter((url) => url.includes('/snapshot/'));
+  try {
+    await previews.warmCovers!(['stripchat:42']);
+    await provider.status(42);
+    await vi.waitFor(async () => expect(await version()).toBe(live(101)));
+    for (stamp of [102, 103, 104]) {
+      now += 5000;
+      await provider.status(42);
+      await clock.runNow('cover-retry');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(downloads()).toEqual([live(101)]);
+    now += 15_000;
+    await clock.runNow('cover-retry');
+    await vi.waitFor(async () => expect(await version()).toBe(live(104)));
+    expect(downloads()).toEqual([live(101), live(104)]);
+    stamp = 105;
+    await provider.status(42);
+    await previews.warmCovers!(['stripchat:42']);
+    expect(await version()).toBe(live(105));
+    stamp = 106;
+    await provider.status(42);
+    stamp = 0;
+    await provider.status(42);
+    await vi.waitFor(async () => expect(await version()).toContain('fixture-first-thumb-big'));
+    stamp = 107;
+    await provider.status(42);
+    await vi.waitFor(async () => expect(await version()).toBe(live(107)));
+    expect(downloads()).toEqual([101, 104, 105, 107].map(live));
+  } finally {
+    await previews.close();
+    await clock.close();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -651,6 +712,43 @@ it('does not let repeated live revisions overtake subjects still awaiting their 
   } finally {
     release();
     await done;
+    await previews.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('keeps queued covers available while admitting one background download under media pressure', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-pressure-'));
+  const f = fixture();
+  let busy = true,
+    release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const rows = [42, 43].map(
+    (providerId) => ({ id: `stripchat:${providerId}`, providerId }) as Subject,
+  );
+  const fetch = vi.fn(async () => {
+    await gate;
+    return new Response(image);
+  });
+  const previews = createPreviews({
+    archive: { ...f.archive, listSubjects: () => Promise.resolve(rows) },
+    fetch,
+    cacheRoot: root,
+    mediaBusy: () => busy,
+    networkConcurrency: 4,
+  });
+  const warming = previews.warmCovers!(rows.map((row) => row.id));
+  try {
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1), { timeout: 3500 });
+    busy = false;
+    release();
+    await warming;
+    for (const row of rows)
+      expect(await previews.cover(row.id, undefined, true)).toEqual(new Uint8Array(image));
+  } finally {
+    release();
     await previews.close();
     await rm(root, { recursive: true, force: true });
   }

@@ -6,6 +6,7 @@ export type { TrackData } from './track-data';
 import { coverageBands, coverageGeometry, coverageSurface, coverageTones } from './coverage-bands';
 import { formatDateTime } from './timeline';
 import { fullCalendar, type TimelineScale } from './archive-calendar';
+import type { ViewWindow } from './range-control';
 import './timeline.css';
 import { memo, useId, useMemo, useRef, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -22,6 +23,23 @@ const STATUS_NAMES: Record<PublicStatus, string> = {
   OFFLINE: '离线',
   UNKNOWN: '未知',
 };
+export function TrackLoading({ cached, scale }: { cached?: ViewWindow; scale: TimelineScale }) {
+  if (!cached) return <span className="track-loading" aria-hidden="true" />;
+  const gaps = [
+    [0, Math.min(1, scale.position(cached.fromMs))],
+    [Math.max(0, scale.position(cached.toMs)), 1],
+  ];
+  return gaps.map(([left, right], edge) =>
+    right > left ? (
+      <span
+        key={edge}
+        className="track-loading"
+        aria-hidden="true"
+        style={{ left: `${left * 100}%`, right: `${(1 - right) * 100}%` }}
+      />
+    ) : null,
+  );
+}
 export function TimelineRails({
   status,
   recording,
@@ -71,7 +89,13 @@ export const TimelineBands = memo(function TimelineBands({
         .filter((entry) =>
           pendingProjection(entry, data?.coverage.subjectId, data?.coverage.revision),
         )
-        .flatMap((entry) => projectionRanges(entry, data?.coverage.protectedSpans)),
+        .flatMap((entry) => {
+          const ranges = projectionRanges(entry, data?.coverage.protectedSpans);
+          const published = data?.coverage.revisionSpans?.filter(
+            (span) => !pendingProjection(entry, data.coverage.subjectId, span.revision),
+          );
+          return published?.length ? subtractRanges(ranges, published) : ranges;
+        }),
     [deletions, data],
   );
   const scale = useMemo(
@@ -98,16 +122,19 @@ export const TimelineBands = memo(function TimelineBands({
       if (band.toMs <= now) return [band];
       // The API counts future status time as UNKNOWN. Remove that time before
       // choosing the visible status and tooltip, keeping historical unknowns.
-      return statusBands([
-        {
-          ...band,
-          toMs: now,
-          durationsMs: {
-            ...band.durationsMs,
-            UNKNOWN: Math.max(0, band.durationsMs.UNKNOWN - (band.toMs - now)),
+      return statusBands(
+        [
+          {
+            ...band,
+            toMs: now,
+            durationsMs: {
+              ...band.durationsMs,
+              UNKNOWN: Math.max(0, band.durationsMs.UNKNOWN - (band.toMs - now)),
+            },
           },
-        },
-      ]);
+        ],
+        band.mixedLive,
+      );
     });
   const surfaces = useMemo(
     () =>
@@ -178,6 +205,16 @@ export const TimelineBands = memo(function TimelineBands({
           key={band.fromMs}
           data-motion-key={`status:${band.fromMs}`}
           className={`status-band status-band-${band.status.toLowerCase()}`}
+          data-brief-public={
+            band.mixedLive && band.status !== 'PUBLIC' && band.durationsMs.PUBLIC > 0
+              ? true
+              : undefined
+          }
+          data-brief-private={
+            band.mixedLive && band.status !== 'PRIVATE' && band.durationsMs.PRIVATE > 0
+              ? true
+              : undefined
+          }
           aria-label={`${formatDateTime(scale.restore(scale.coordinate(band.fromMs)))} · ${(
             Object.entries(band.durationsMs) as [PublicStatus, number][]
           )

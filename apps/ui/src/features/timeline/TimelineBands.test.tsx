@@ -1,13 +1,26 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
-import { TimelineBands, type TrackData } from './TimelineBands';
+import { TimelineBands, TrackLoading, type TrackData } from './TimelineBands';
+import { ArchiveCalendar } from './archive-calendar';
 import { useLayoutMotion } from '../../design/use-layout-motion';
 import {
+  adoptDeletionProjection,
   beginDeletionProjection,
   clearDeletionProjections,
 } from '../../shared/lib/deletion-projection';
 vi.mock('../../design/use-layout-motion', () => ({ useLayoutMotion: vi.fn() }));
 
+it('limits the sweep to missing time on both sides and skips collapsed gaps', () => {
+  const scale = new ArchiveCalendar([{ fromMs: 1000, toMs: 2000 }]).scale(0, 5000);
+  const render = (fromMs: number, toMs: number) =>
+    renderToStaticMarkup(<TrackLoading scale={scale} cached={{ fromMs, toMs }} />);
+  const middle = render(2000, 4000);
+  expect(middle.match(/class="track-loading"/g)).toHaveLength(2);
+  expect(middle).toContain('left:0%;right:75%');
+  expect(middle).toContain('left:75%;right:0%');
+  expect(render(1000, 5000)).toBe(render(2000, 5000));
+  expect(render(-1000, 6000)).toBe('');
+});
 const data = (bands: TrackData['bands']): TrackData => ({
   coverage: {
     subjectId: 'one',
@@ -22,6 +35,31 @@ const data = (bands: TrackData['bands']): TrackData => ({
 afterEach(() => {
   vi.restoreAllMocks();
   clearDeletionProjections();
+});
+it('retires a published deletion mask only in blocks read after publication', () => {
+  const range = { fromMs: 1000, toMs: 3000 };
+  const input = data([]);
+  input.coverage.buckets = [{ ...range, coveredMs: 2000, segmentCount: 1 }];
+  input.coverage.revisionSpans = [
+    { fromMs: 1000, toMs: 2000, revision: 1 },
+    { fromMs: 2000, toMs: 3000, revision: 3 },
+  ];
+  beginDeletionProjection('gone', 'one', { kind: 'range', mode: 'all', ...range }, [range], []);
+  adoptDeletionProjection({
+    id: 'gone',
+    subjectId: 'one',
+    state: 'completed',
+    total: 1,
+    processed: 1,
+    reclaimedBytes: 42,
+    ...range,
+    createdAtMs: 1,
+    updatedAtMs: 2,
+    error: null,
+    deletionRevision: 2,
+  });
+  const html = renderToStaticMarkup(<TimelineBands data={input} {...range} />);
+  expect(html).toMatch(/class="track-clip"[^>]*left:min\(50%[^>]*width:50%/);
 });
 it.each([true, false])(
   'keeps protected seen coverage before and after the demand read (%s)',

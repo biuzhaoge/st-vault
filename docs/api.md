@@ -54,6 +54,10 @@
 
 直播会话绑定管理员拥有者，回放读取受会话、范围及逻辑删除约束。图片按版本缓存；截图待生成时返回 202，不应解释为永久缺失。
 
+普通播放器和监控墙先调用 `POST /api/subjects/:id/live-reservation` 等待容量。返回 `{sessionId}` 后，通过 `x-stv-live-reservation` 请求头在同一主播的 `POST /api/subjects/:id/live` 认领名额。客户端退出等待时中止请求，已取得的名额可通过 `DELETE /api/live/:id` 释放。已有客户端也可直接调用开流接口。
+
+目录调用 `GET /api/workbench` 时指定 `overview=1`，每行最多返回 180 个采样格，同格内可保留多种状态的时长。聚焦视图省略该参数，沿用请求指定的精度，上限为 720 格。
+
 `POST /api/playback` 的 `gapPolicy` 支持 report、next、previous 和 next-or-previous。删除后重建使用 next-or-previous：先根据现存完整单元收缩指定范围，在范围内优先后续画面，游标超出剩余尾部时定位到最后可用时刻；没有后续画面时允许前一段。指定 unitId 的读取仍严格按单元身份定位，不替换为其他单元。固定范围为空返回409 coverage_gap，客户端直接呈现原选区为空，不再查范围外的边界。普通 next 请求仍不回退，防止录像续播在末尾循环。
 
 `GET /api/subjects/:id/snapshot-pages` 使用 `at`、`from`、`to`、`page`、`limit` 查询，`limit` 上限1000（界面固定30格），可选 `unitId` 返回精确的 `playbackUnitPage`；`follow=1` 表示直播尾部跟随，`page=last` 直接读取最后一页。响应的 `items` 是录像单元，`total` 是实际展示范围内可见的单元数，不要求 JPEG 已生成。`cells` 给出 `unit`、`gap` 或 `pending` 格位，`slotCount` 是压缩后的总格数，`pageOffset` 是本页起始格位；空档不计入总张数，也不能被喜欢或删除。小于一分钟空档不占格，一至两分钟一格、两至三分钟两格、更长最多三格，不生成全空页。`pages` 对应本次 `limit`，`occupiedPages` 和 `pageAnchors` 提供30格导航及时间定位，不能再用经过的分钟数推算页码。直播从尾部最多保留30格，去除起始空档，并将 `displayWindow.fromMs` 和 `session.selectionFromMs` 对齐到首个保留完整单元的起点；`displayWindow.toMs` 保留请求右边界。客户端展示与批量选择使用实际范围，不选中窗口外单元；回放仍保留整个请求范围的分页。普通与全屏共用相同直播边界、单元身份与30格分页读取，滚轮只切换当前页，不加载历史前缀。

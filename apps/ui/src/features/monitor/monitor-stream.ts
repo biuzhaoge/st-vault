@@ -29,6 +29,7 @@ export function startMonitorStream(
   subject: Subject,
   onOpen: (source: PlayerSource) => void,
   onError: (cause: unknown) => void,
+  onAdmitted?: () => void,
 ): StopMonitorStream {
   const controller = new AbortController();
   let stopped: Promise<void> | undefined;
@@ -39,7 +40,9 @@ export function startMonitorStream(
     if (stopped) return;
     let source: PlayerSource;
     try {
-      source = await openLiveSource(subject, controller.signal);
+      source = await openLiveSource(subject, controller.signal, undefined, () => {
+        if (!stopped) onAdmitted?.();
+      });
     } catch (error) {
       if (!stopped) onError(error);
       return;
@@ -49,9 +52,9 @@ export function startMonitorStream(
   })();
   return (keepalive = false) => {
     leaving ||= keepalive;
-    // Let a normal view change receive and release an in-flight lease. Aborting the
-    // fetch would settle locally before the server finishes releasing capacity.
-    if (leaving) controller.abort();
+    // The opening request knows its reservation ID and releases it on abort.
+    // A late successful response is still owned and closed by this consumer.
+    controller.abort();
     if (!stopped) {
       stopped = opened.then(async (source) => {
         if (source) await closeSource(source, leaving);

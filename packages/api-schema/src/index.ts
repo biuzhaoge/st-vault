@@ -123,6 +123,24 @@ export interface StatusHistoryBucket {
   toMs: number;
   durationsMs: Record<PublicStatus, number>;
 }
+export const DIRECTORY_BLOCK_MS = 12 * 3600000;
+export const MAX_DIRECTORY_BUCKETS = 180;
+export function dominantStatus(bucket: StatusHistoryBucket): PublicStatus {
+  let best: PublicStatus = 'UNKNOWN';
+  for (const state of ['PUBLIC', 'PRIVATE', 'OFFLINE'] as const)
+    if (bucket.durationsMs[state] > bucket.durationsMs[best]) best = state;
+  return best;
+}
+/** A coarse cell can contain a short live observation despite its dominant status. */
+export function hasSecondaryLiveStatus(
+  bucket: StatusHistoryBucket,
+  dominant: PublicStatus,
+): boolean {
+  return (
+    (dominant !== 'PUBLIC' && bucket.durationsMs.PUBLIC > 0) ||
+    (dominant !== 'PRIVATE' && bucket.durationsMs.PRIVATE > 0)
+  );
+}
 export interface StatusHistoryResponse {
   subjectId: string;
   fromMs: number;

@@ -85,6 +85,7 @@ export function useWorkbenchPlayback(
   const [playBusy, setPlayBusy] = useState(false);
   const [playerNotice, setPlayerNotice] = useState<PlaybackNotice | null>(null);
   const [liveProgress, setLiveProgress] = useState<LiveProgress | null>(null);
+  const [liveAdmitted, setLiveAdmitted] = useState(false);
   useSyncRefresh(
     ['playback'],
     async (signal) => {
@@ -97,6 +98,7 @@ export function useWorkbenchPlayback(
       if (!signal.aborted && progress && version === coordinator.stamp()) setLiveProgress(progress);
     },
     authenticated &&
+      liveAdmitted &&
       !!selectedId &&
       (playBusy || source?.kind === 'live') &&
       playbackKind.current === 'live',
@@ -109,6 +111,7 @@ export function useWorkbenchPlayback(
       setPlayBusy(false);
       setPlayerNotice(null);
       setLiveProgress(null);
+      setLiveAdmitted(false);
     },
     [coordinator],
   );
@@ -250,6 +253,7 @@ export function useWorkbenchPlayback(
     );
     const controller = coordinator.begin('playback');
     const version = coordinator.stamp();
+    if (utc === undefined) setLiveProgress({ phase: 'queued' });
     try {
       if (utc === undefined && monitorRelease.current) {
         // Monitor sessions still own live admission slots after the workbench returns.
@@ -262,6 +266,12 @@ export function useWorkbenchPlayback(
               subject,
               controller.signal,
               source?.kind === 'live' ? source.stream.sessionId : undefined,
+              () => {
+                if (coordinator.owns('playback', controller)) {
+                  setLiveAdmitted(true);
+                  setLiveProgress(null);
+                }
+              },
             )
           : await openArchiveSource(
               subject,

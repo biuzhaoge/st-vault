@@ -9,16 +9,26 @@ interface Waiter {
 export class MediaBudget {
   private active = 0;
   private readonly waiting: Waiter[] = [];
-  constructor(private readonly limit: number) {
+  constructor(
+    private readonly limit: number,
+    private readonly mediaBusy?: () => boolean,
+  ) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1024)
       throw new ProviderError('invalid-media-concurrency');
   }
   stats(): { active: number; waiting: number; limit: number } {
-    return { active: this.active, waiting: this.waiting.length, limit: this.limit };
+    return { active: this.active, waiting: this.waiting.length, limit: this.capacity() };
+  }
+  private capacity(): number {
+    return this.mediaBusy?.() ? 1 : this.limit;
+  }
+  private drain(): void {
+    while (this.waiting.length && this.active < this.capacity()) this.waiting.shift()!.grant();
   }
   async acquire(signal: AbortSignal): Promise<() => void> {
     aborted(signal);
-    if (this.active < this.limit) {
+    this.drain();
+    if (this.active < this.capacity()) {
       this.active++;
       return this.releaseToken();
     }
@@ -47,8 +57,7 @@ export class MediaBudget {
       if (released) return;
       released = true;
       this.active--;
-      const next = this.waiting.shift();
-      if (next) next.grant();
+      this.drain();
     };
   }
 }

@@ -1,5 +1,5 @@
 import { syncReadFailure } from '../../shared/lib/sync';
-import type { TrackData } from './track-data';
+import { coversWindow, type TrackData } from './track-data';
 export interface TrackPlan {
   visible: string[];
   fromMs: number;
@@ -40,6 +40,8 @@ export class TrackLoader {
   private requestOrder = 0;
   private closed = false;
   private retry: ReturnType<typeof setTimeout> | undefined;
+  private reveal: ReturnType<typeof setTimeout> | undefined;
+  private orderedUntil = 0;
   constructor(
     private readonly fetchRows: (
       ids: string[],
@@ -62,7 +64,7 @@ export class TrackLoader {
       const priority =
         coverage.fromMs === from && coverage.toMs === to
           ? 3
-          : coverage.fromMs <= from && coverage.toMs >= to
+          : coversWindow(entry.data, from, to)
             ? 2
             : 1;
       if (priority >= rank) {
@@ -85,10 +87,11 @@ export class TrackLoader {
     const currentWindow =
       this.plan?.fromMs === from && this.plan.toMs === to && this.plan.buckets === buckets;
     let waiting = false;
-    // Cache and transport stay independent. Only the ready prefix of the current
-    // viewport can reveal new detail, and a reported failure closes its turn.
+    // Preserve visual order briefly while parallel batches arrive together.
+    const ordered = Date.now() < this.orderedUntil;
     for (const id of ids) {
-      const data = waiting ? undefined : this.get(id, from, to);
+      const cached = waiting && ordered ? undefined : this.get(id, from, to);
+      const data = cached && coversWindow(cached, from, to) ? cached : undefined;
       const failed = currentWindow && this.failed(id);
       if (data || failed) rows.set(id, { data, failed });
       else waiting = true;
@@ -101,6 +104,17 @@ export class TrackLoader {
   }
   update(plan: TrackPlan): void {
     if (this.closed) return;
+    const previousPlan = this.plan;
+    if (
+      !previousPlan ||
+      scope(previousPlan) !== scope(plan) ||
+      previousPlan.paused !== plan.paused ||
+      previousPlan.visible.join('|') !== plan.visible.join('|')
+    ) {
+      this.orderedUntil = Date.now() + 180;
+      clearTimeout(this.reveal);
+      this.reveal = undefined;
+    }
     this.plan = plan;
     if (plan.paused) clearTimeout(this.retry);
     const wanted = new Set(plan.visible);
@@ -128,6 +142,7 @@ export class TrackLoader {
       }
     }
     this.start();
+    this.scheduleReveal();
   }
   pause(): void {
     if (this.plan && !this.plan.paused) this.update({ ...this.plan, paused: true });
@@ -148,11 +163,31 @@ export class TrackLoader {
   close(): void {
     this.closed = true;
     clearTimeout(this.retry);
+    clearTimeout(this.reveal);
     for (const flight of this.running) flight.controller.abort();
     this.running.clear();
     this.entries.clear();
     this.resolved.clear();
     this.failures.clear();
+  }
+  private scheduleReveal(): void {
+    const plan = this.plan;
+    if (!plan || plan.paused || this.reveal || Date.now() >= this.orderedUntil) return;
+    let waiting = false;
+    for (const id of plan.visible) {
+      const data = this.get(id, plan.fromMs, plan.toMs);
+      if (!data || !coversWindow(data, plan.fromMs, plan.toMs)) {
+        if (!this.failed(id)) waiting = true;
+      } else if (waiting) {
+        // Give nearby rows a brief ordered reveal. An unresponsive upper batch
+        // must not hide content already received in an independent lower batch.
+        this.reveal = setTimeout(() => {
+          this.reveal = undefined;
+          if (!this.closed) this.changed();
+        }, this.orderedUntil - Date.now());
+        break;
+      }
+    }
   }
   private start(): void {
     clearTimeout(this.retry);
@@ -216,6 +251,7 @@ export class TrackLoader {
         while (this.entries.size > this.limit)
           this.entries.delete(this.entries.keys().next().value!);
         this.resolved.clear();
+        this.scheduleReveal();
         this.changed();
       })
       .catch((error) => {

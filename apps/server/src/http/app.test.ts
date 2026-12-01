@@ -1781,6 +1781,7 @@ describe('server integration boundaries', () => {
   });
   it('revokes live resources on logout even when browser cleanup cannot authenticate afterward', async () => {
     const live: LiveProxy = {
+      reserve: vi.fn(),
       create: vi.fn(),
       manifest: vi.fn(),
       media: vi.fn(),

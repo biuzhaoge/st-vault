@@ -48,9 +48,7 @@ interface Options {
     | 'snapshotForSegment'
     | 'snapshotUnits'
   > &
-    Partial<
-      Pick<ArchivePort, 'getSubject' | 'hasMedia' | 'withBackgroundReads' | 'foregroundBusy'>
-    >;
+    Partial<Pick<ArchivePort, 'getSubject' | 'hasMedia' | 'withBackgroundReads'>>;
   render: (job: SnapshotJob, signal: AbortSignal) => Promise<SnapshotFrame>;
   validate: (bytes: Uint8Array, signal: AbortSignal) => Promise<void>;
   pollMs?: number;
@@ -58,6 +56,7 @@ interface Options {
   concurrency?: number;
   retryMs?: number;
   canGenerate?: () => boolean;
+  onOldestQueued?: (createdAtMs: number | null) => void;
 }
 export const SNAPSHOT_REQUEST_PRIORITY = 60;
 const LIVE_PRIORITY = 40,
@@ -68,7 +67,13 @@ const HISTORY_SCAN_MS = 250,
 /** Durable derivatives queue. Recording callbacks only notify; no decoder is awaited by commit. */
 export class ScreenshotJobs {
   private readonly db: SqlDatabase;
-  private statistics: JobStatistics = { pending: 0, failed: 0, completed: 0, oldestCreated: null };
+  private statistics: JobStatistics = {
+    pending: 0,
+    failed: 0,
+    completed: 0,
+    oldestCreated: null,
+    oldestQueued: null,
+  };
   private invalidationCount = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private auditTimer: ReturnType<typeof setInterval> | undefined;
@@ -89,7 +94,7 @@ export class ScreenshotJobs {
   private invalidationRetryAt = 0;
   private invalidationFailures = 0;
   private priorityRuns = 0;
-  private nextBackgroundTurn = 0;
+  private nextIdleProbe = 0;
   private auditCursor: [string, number, number, string] = ['', -1, -1, ''];
   private scanIndex = 0;
   private scanAfter = 0;
@@ -152,6 +157,7 @@ export class ScreenshotJobs {
           this.db.prepare('SELECT COUNT(*) AS count FROM invalidations').get<{ count: number }>(),
         ]);
         this.statistics = statistics;
+        this.notifyQueueAge();
         this.invalidationCount = pending?.count ?? 0;
         this.statisticsApplied = revision;
       })().finally(() => {
@@ -164,6 +170,9 @@ export class ScreenshotJobs {
     const result = await work;
     if (!this.db.isTransaction) await this.refreshStatistics();
     return result;
+  }
+  private notifyQueueAge(): void {
+    this.options.onOldestQueued?.(this.closed || this.paused ? null : this.statistics.oldestQueued);
   }
   static async open(options: Options): Promise<ScreenshotJobs> {
     if (
@@ -190,6 +199,7 @@ export class ScreenshotJobs {
       return queue;
     } catch (error) {
       queue.diagnostics.record('screenshot_open_failed', error, 'error');
+      options.onOldestQueued?.(null);
       try {
         await queue.writer.close();
       } catch (cleanupError) {
@@ -299,6 +309,7 @@ export class ScreenshotJobs {
       if (rows.some((row) => this.key(row) === this.key(active.job))) active.controller.abort();
   }
   private cleanupWork: Promise<void> | undefined;
+  private moreRetired = false;
   private cleanup(): Promise<void> {
     if (this.cleanupWork) return this.cleanupWork;
     this.cleanupWork = this.background(() => this.cleanupBatch())
@@ -321,6 +332,7 @@ export class ScreenshotJobs {
     const rows = (await this.db
       .prepare('SELECT * FROM retired LIMIT 32')
       .all()) as unknown as SnapshotJob[];
+    this.moreRetired = rows.length === 32;
     for (const row of rows) {
       try {
         await unlink(this.filename(row));
@@ -817,6 +829,7 @@ export class ScreenshotJobs {
         });
       if (page.items.length) {
         await this.refreshStatistics();
+        this.schedule(0);
         return;
       }
       // A commit can arrive during the empty read and leave this subject dirty.
@@ -878,28 +891,38 @@ export class ScreenshotJobs {
     this.claimError = null;
     // Maintenance owns its bounded cursor independently; a slow source check
     // must not occupy the scheduler while another subject has a ready image.
-    void this.drainInvalidations().catch((error) =>
-      this.diagnostics.record('screenshot_invalidation_failed', error, 'error'),
-    );
-    const busy = this.options.archive.foregroundBusy?.() === true;
-    if (busy && Date.now() < this.nextBackgroundTurn) return;
-    this.nextBackgroundTurn = Date.now() + 5000;
+    if (this.invalidationCount)
+      void this.drainInvalidations().catch((error) =>
+        this.diagnostics.record('screenshot_invalidation_failed', error, 'error'),
+      );
     this.discoveryWork ??= this.discoverWork()
       .catch((error) => this.diagnostics.record('screenshot_discovery_failed', error, 'error'))
       .finally(() => {
         this.discoveryWork = undefined;
       });
-    void this.cleanup().catch((error) =>
-      this.diagnostics.record('screenshot_cleanup_failed', error, 'error'),
-    );
+    if (this.moreRetired || this.writer.status().pending)
+      void this.cleanup().catch((error) =>
+        this.diagnostics.record('screenshot_cleanup_failed', error, 'error'),
+      );
     if (this.closed) return;
     // A canonical timestamp can return after replacement; retire its old file
     // before a new render is allowed to publish the same filename again.
-    this.paused = this.options.canGenerate?.() === false;
+    const paused = this.options.canGenerate?.() === false;
+    if (this.paused !== paused) {
+      this.paused = paused;
+      this.notifyQueueAge();
+    }
     if (this.paused && !this.options.mediaRoot) return;
+    // Local producers wake immediately after commit. A sparse probe also finds a claim
+    // recovered by another database session before the next full statistics audit.
+    if (this.statistics.oldestQueued === null && !this.statistics.failed) {
+      const now = performance.now();
+      if (now < this.nextIdleProbe) return;
+      this.nextIdleProbe = now + Math.min(5000, (this.options.pollMs ?? 250) * 20);
+    }
     // A turn admits at most its initial free capacity. Fast cancellation may
     // requeue the same unit; it must yield before re-reading generation policy.
-    const capacity = (busy ? 1 : (this.options.concurrency ?? 1)) - this.current.size;
+    const capacity = (this.options.concurrency ?? 1) - this.current.size;
     for (
       let admitted = 0;
       admitted < capacity && !this.closed && this.current.size < (this.options.concurrency ?? 1);
@@ -1085,6 +1108,7 @@ export class ScreenshotJobs {
   close(): Promise<void> {
     if (this.closing) return this.closing;
     this.closed = true;
+    this.notifyQueueAge();
     clearTimeout(this.timer);
     clearInterval(this.auditTimer);
     this.stopSubscription?.();

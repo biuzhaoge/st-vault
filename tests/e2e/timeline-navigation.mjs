@@ -312,35 +312,39 @@ try {
     return [...node.querySelectorAll('.track-row')]
       .filter((row) => {
         const rect = row.getBoundingClientRect();
-        return rect.bottom > viewport.top && rect.top < viewport.bottom;
+        return (
+          rect.bottom > viewport.top &&
+          rect.top < viewport.bottom &&
+          row.querySelector('.track-lane').dataset.trackState === 'ready'
+        );
       })
       .slice(0, 2)
       .map((row) => row.dataset.subjectId);
   });
+  let releaseExpansion;
+  const expansionGate = new Promise((resolve) => (releaseExpansion = resolve));
   await routes.route(page, '**/api/workbench?*', async (route) => {
+    await expansionGate;
     const response = await route.fetch();
     const packet = await response.json();
-    const bounds = await page
-      .locator('.track-lane')
-      .first()
-      .evaluate((lane) => ({
-        from: Number(lane.dataset.from),
-        to: Number(lane.dataset.to),
-      }));
+    const query = new URL(route.request().url()).searchParams;
+    const bounds = { from: Number(query.get('from')), to: Number(query.get('to')) };
+    const bucketCount = Number(query.get('buckets'));
+    const step = (bounds.to - bounds.from) / bucketCount;
     for (const row of packet.rows ?? []) {
       if (row.subjectId !== denseId && row.subjectId !== tinyId) continue;
       row.coverage.fromMs = bounds.from;
       row.coverage.toMs = bounds.to;
       row.coverage.buckets =
         row.subjectId === denseId
-          ? Array.from({ length: 720 }, (_, index) => {
-              const fromMs = bounds.from + ((bounds.to - bounds.from) * index) / 720;
-              const toMs = bounds.from + ((bounds.to - bounds.from) * (index + 1)) / 720;
+          ? Array.from({ length: bucketCount }, (_, index) => {
+              const fromMs = bounds.from + index * step;
+              const toMs = fromMs + step;
               return { fromMs, toMs, coveredMs: toMs - fromMs, segmentCount: 100 };
             })
           : [
               {
-                fromMs: bounds.from,
+                fromMs: bounds.to - step,
                 toMs: bounds.to,
                 coveredMs: 1,
                 segmentCount: 1,
@@ -351,7 +355,34 @@ try {
     }
     await route.fulfill({ response, json: packet });
   });
-  await page.getByRole('slider', { name: '视窗起点', exact: true }).press('Home');
+  const expandedLane = scroller.locator(`[data-subject-id="${denseId}"] .track-lane`);
+  assert.equal(await expandedLane.getAttribute('data-track-state'), 'ready');
+  try {
+    await page.getByRole('slider', { name: '视窗起点', exact: true }).press('Home');
+    await expandedLane.locator('.track-loading:visible').first().waitFor({ timeout: 3000 });
+    assert.equal(await expandedLane.getAttribute('aria-busy'), 'true');
+    await page.waitForFunction(
+      (id) => {
+        const lane = document.querySelector(`[data-subject-id="${id}"] .track-lane`);
+        const width = lane.getBoundingClientRect().width;
+        return [...lane.querySelectorAll('.track-loading')].some((sweep) => {
+          const span = sweep.getBoundingClientRect().width;
+          return (
+            span > 0 &&
+            span < width - 1 &&
+            Number(getComputedStyle(sweep).opacity) > 0 &&
+            getComputedStyle(sweep, '::after').animationName === 'track-loading-sweep'
+          );
+        });
+      },
+      denseId,
+      { timeout: 3000 },
+    );
+  } finally {
+    releaseExpansion();
+  }
+  await page.waitForFunction(visibleReady);
+  await expandedLane.locator('.track-loading:visible').first().waitFor({ state: 'hidden' });
   await page.waitForFunction(
     ({ denseId, tinyId }) => {
       const dense = document.querySelector(`[data-subject-id="${denseId}"] .track-lane`);
@@ -372,7 +403,7 @@ try {
     JSON.stringify(
       await page.evaluate(
         ({ denseId, tinyId }) => ({
-          denseBucketCount: 720,
+          denseBucketCount: 168,
           denseSurfaceCount: document.querySelectorAll(
             `[data-subject-id="${denseId}"] .recording-line > .track-clip`,
           ).length,

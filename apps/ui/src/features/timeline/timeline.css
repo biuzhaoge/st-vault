@@ -112,3 +112,19 @@
   object-fit: contain;
   background: #000;
 }
+.status-band[data-brief-public]::before,
+.status-band[data-brief-private]::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  width: min(2px, 50%);
+  min-width: 1px;
+}
+.status-band[data-brief-public]::before {
+  left: 25%;
+  background: var(--success);
+}
+.status-band[data-brief-private]::after {
+  right: 0;
+  background: var(--private);
+}

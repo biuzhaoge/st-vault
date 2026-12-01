@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { TrackData } from './track-data';
+import { coversWindow, type TrackData } from './track-data';
 import type { TrackLoader, TrackPlan } from './track-loader';
 
 interface PresentedTrack {
   data: TrackData;
   delayMs: number;
+  partial?: boolean;
 }
 
 interface TrackPresentation {
@@ -37,22 +38,35 @@ export function useTrackPresentation(
       next = { view, viewport, rows, delays: null };
     }
   } else {
-    const entering = visible.filter((id) => !previous?.rows.has(id));
+    const entering = visible.filter((id) => {
+      const track = previous?.rows.get(id);
+      return !track || track.partial;
+    });
     const delays =
       (previous?.viewport === viewport ? previous.delays : null) ?? revealDelays(entering);
     const ready = loader.getVisible(entering, fromMs, toMs, buckets);
     const rows = new Map<string, PresentedTrack>();
     for (const id of visible) {
       const retained = previous?.rows.get(id);
-      if (retained) {
+      if (retained && !retained.partial) {
         // An entering row waiting for data cannot blank a row already on screen.
-        const data = loader.get(id, fromMs, toMs) ?? retained.data;
-        rows.set(id, data === retained.data ? retained : { ...retained, data });
+        const data = loader.get(id, fromMs, toMs);
+        rows.set(
+          id,
+          data && data !== retained.data && coversWindow(data, fromMs, toMs)
+            ? { ...retained, data }
+            : retained,
+        );
         continue;
       }
       const track = ready.get(id);
       if (track?.data) rows.set(id, { data: track.data, delayMs: delays.get(id) ?? 0 });
-      else if (track?.failed) failures.add(id);
+      else {
+        const preview = retained?.data ?? loader.get(id, fromMs, toMs);
+        if (preview && !coversWindow(preview, fromMs, toMs))
+          rows.set(id, retained ?? { data: preview, delayMs: 0, partial: true });
+        if (track?.failed) failures.add(id);
+      }
     }
     next = { view, viewport, rows, delays };
   }

@@ -180,10 +180,9 @@ it('retains exact full-week aggregation endpoints within the API budget', () => 
     toMs: 30000,
   });
 });
-it('groups wide directory windows on whole minutes without moving their endpoints', () => {
-  const window = { fromMs: today, toMs: today + 7 * DAY_MS };
-  expect(directoryBucketCount(window, 689)).toBe(672);
-  expect((window.toMs - window.fromMs) / directoryBucketCount(window, 505)).toBe(20 * 60000);
-  expect(directoryBucketCount({ ...window, fromMs: today + 1 }, 689)).toBe(689);
-  expect(directoryBucketCount({ fromMs: today, toMs: today + DAY_MS / 2 }, 689)).toBe(689);
+it('uses fixed directory time grids independent of viewport width', () => {
+  expect(directoryBucketCount(DAY_MS)).toBe(144);
+  expect(directoryBucketCount(3 * DAY_MS)).toBe(144);
+  expect(directoryBucketCount(7 * DAY_MS)).toBe(168);
+  expect(directoryBucketCount(DAY_MS / 2)).toBe(72);
 });

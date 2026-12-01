@@ -44,14 +44,23 @@ function publishClock(atMs: number, compensate = false): void {
   window.dispatchEvent(new CustomEvent(CLOCK, { detail: atMs }));
   if (compensate) window.dispatchEvent(new CustomEvent(EVENT, { detail: syncTopics }));
 }
-function useClock(callback: (nowMs: number) => void, enabled: boolean, display: boolean): void {
+function useClock(
+  callback: (nowMs: number) => void,
+  enabled: boolean,
+  display: boolean,
+  minimumMs = 0,
+): void {
   const current = useRef(callback);
   current.current = callback;
   useEffect(() => {
     if (!enabled) return;
+    let previous = -Infinity;
     const notice = (event: Event): void => {
-      if (document.visibilityState === 'visible')
-        current.current((event as CustomEvent<number>).detail);
+      const at = (event as CustomEvent<number>).detail;
+      if (document.visibilityState !== 'visible' || (at >= previous && at - previous < minimumMs))
+        return;
+      previous = at;
+      current.current(at);
     };
     window.addEventListener(CLOCK, notice);
     if (display) window.addEventListener(DISPLAY_CLOCK, notice);
@@ -59,10 +68,14 @@ function useClock(callback: (nowMs: number) => void, enabled: boolean, display: 
       window.removeEventListener(CLOCK, notice);
       if (display) window.removeEventListener(DISPLAY_CLOCK, notice);
     };
-  }, [enabled, display]);
+  }, [enabled, display, minimumMs]);
 }
-export function useSyncClock(callback: (nowMs: number) => void, enabled = true): void {
-  useClock(callback, enabled, false);
+export function useSyncClock(
+  callback: (nowMs: number) => void,
+  enabled = true,
+  minimumMs = 0,
+): void {
+  useClock(callback, enabled, false, minimumMs);
 }
 export function useDisplayClock(callback: (nowMs: number) => void, enabled = true): void {
   useClock(callback, enabled, true);

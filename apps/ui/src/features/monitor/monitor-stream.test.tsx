@@ -148,25 +148,42 @@ it('waits for the adopted session DELETE and reuses the same completion on repea
   expect(completed).toHaveBeenCalledOnce();
 });
 
-it('waits for the open and releases a late stream received after its tile was removed', async () => {
+it('aborts an admitted open and releases its response if it races tile removal', async () => {
   let reply!: (value: PlayerSource) => void;
   vi.mocked(openLiveSource).mockReturnValue(new Promise((resolve) => (reply = resolve)));
   const opened = vi.fn(),
     failed = vi.fn();
   const stop = startMonitorStream(subject, opened, failed);
   await Promise.resolve();
+  vi.mocked(openLiveSource).mock.calls[0][3]!();
   const signal = vi.mocked(openLiveSource).mock.calls[0][1];
   const release = stop();
   const completed = vi.fn();
   void release.then(completed);
   await Promise.resolve();
-  expect(signal.aborted).toBe(false);
+  expect(signal.aborted).toBe(true);
   expect(completed).not.toHaveBeenCalled();
   reply(stream);
   await release;
   expect(opened).not.toHaveBeenCalled();
   expect(failed).not.toHaveBeenCalled();
   expect(closeSource).toHaveBeenCalledExactlyOnceWith(stream, false);
+});
+
+it('cancels a waiting reservation immediately when its tile leaves', async () => {
+  vi.mocked(openLiveSource).mockImplementation(
+    (_subject, signal) =>
+      new Promise((_resolve, reject) =>
+        signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))),
+      ),
+  );
+  const failed = vi.fn();
+  const stop = startMonitorStream(subject, vi.fn(), failed);
+  await Promise.resolve();
+  await stop();
+  expect(vi.mocked(openLiveSource).mock.calls[0][1].aborted).toBe(true);
+  expect(failed).not.toHaveBeenCalled();
+  expect(closeSource).not.toHaveBeenCalled();
 });
 
 it('aborts an in-flight open on page exit and uses keepalive if it still receives a lease', async () => {

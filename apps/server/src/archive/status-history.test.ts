@@ -7,10 +7,13 @@ import { startTestPostgres } from '../database/postgres.test-support.js';
 import type { TestPostgresServer } from '../database/postgres.test-support.js';
 import { beforeAll, afterAll } from 'vitest';
 import { spawn } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createCoverageReader } from './coverage-reader.js';
+import { PersonalStore } from './personal-store.js';
 import { openArchive } from './index.js';
 import type { ArchiveHandle } from './index.js';
-import { firstStatusPageSql } from './status-history.js';
+import { firstStatusPageSql, readStatusHistory } from './status-history.js';
+import type { PublicStatus } from '@st-vault/api-schema';
 
 let postgres: TestPostgresServer;
 beforeAll(async () => {
@@ -37,6 +40,83 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 describe('durable bounded status history', () => {
+  it('shares a single bucket budget across seven disjoint recording dates', async () => {
+    const { archive } = await create();
+    const day = 86400000;
+    const ranges = Array.from({ length: 7 }, (_, i) => ({
+      fromMs: i * 2 * day,
+      toMs: (i * 2 + 1) * day,
+    }));
+    const read = (buckets: number) =>
+      archive.workbenchRow(id, 0, 13 * day, buckets, false, undefined, ranges);
+    const { coverage, status } = await read(180);
+    expect(status.buckets).toHaveLength(180);
+    expect(coverage.buckets).toHaveLength(180);
+    for (const range of ranges) {
+      const cells = status.buckets.filter(
+        (cell) => cell.fromMs >= range.fromMs && cell.toMs <= range.toMs,
+      );
+      expect(cells.reduce((sum, cell) => sum + cell.durationsMs.UNKNOWN, 0)).toBe(day);
+    }
+    expect((await read(1)).status.buckets.map(({ fromMs, toMs }) => ({ fromMs, toMs }))).toEqual(
+      ranges,
+    );
+  });
+  it('returns dense week status totals with bounded database round trips and exact carry-in, tail and one-ms observations', async () => {
+    const { root } = await create();
+    const db = await openTestDatabase(libraryIndexPath(root));
+    const first = 80000,
+      hour = 3600000,
+      last = first + 168 * hour;
+    const now = last - 102000;
+    try {
+      const intervals = await db.transaction(() =>
+        db
+          .prepare(
+            `INSERT INTO status_intervals
+        SELECT ?,n*300000,n*300000+CASE WHEN n=2015 THEN 600000 WHEN n%3=1 THEN 1 ELSE 299000 END,
+          CASE WHEN n=2015 THEN 'PRIVATE' ELSE (ARRAY['PUBLIC','OFFLINE','PRIVATE','UNKNOWN'])[n%4+1] END
+        FROM generate_series(0,2015)n RETURNING start,"end",status`,
+          )
+          .all<{ start: number; end: number; status: PublicStatus }>(id),
+      );
+      const calls = vi.spyOn(db.postgres, 'execute');
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const result = await readStatusHistory(db, id, first, last, 168).finally(() =>
+        clock.mockRestore(),
+      );
+      for (const bucket of result.buckets) {
+        const totals = { UNKNOWN: hour, PUBLIC: 0, PRIVATE: 0, OFFLINE: 0 };
+        for (const interval of intervals) {
+          if (interval.status === 'UNKNOWN') continue;
+          const ms = Math.max(
+            0,
+            Math.min(now, bucket.toMs, interval.end) - Math.max(bucket.fromMs, interval.start),
+          );
+          totals[interval.status] += ms;
+          totals.UNKNOWN -= ms;
+        }
+        expect(bucket.durationsMs).toEqual(totals);
+      }
+      expect(calls.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally {
+      await db.close();
+    }
+  });
+  it('answers empty coverage in the subject-state read without a second aggregate query', async () => {
+    const { root } = await create();
+    const db = await openTestDatabase(libraryIndexPath(root));
+    try {
+      const read = createCoverageReader(db, new PersonalStore(db), () => Promise.resolve('unused'));
+      const prepare = vi.spyOn(db, 'prepare');
+      const view = await read({ id, from: 0, to: 86400000, buckets: 144 });
+      expect(view.buckets).toHaveLength(144);
+      expect(view.buckets.every((bucket) => bucket.coveredMs === 0)).toBe(true);
+      expect(prepare).toHaveBeenCalledTimes(1);
+    } finally {
+      await db.close();
+    }
+  });
   it('returns both tracks and accepted personal masks in one workbench read', async () => {
     const { root, archive } = await create();
     await expect(archive.workbenchRow('stripchat:99', 0, 60000, 30, false)).rejects.toThrow(

@@ -234,6 +234,57 @@ describe('account roster reconciliation', () => {
     ]);
   });
 
+  it('spaces healthy roster imports under media pressure and follows the next clock tick after relief', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(2_000_000_000_000);
+    let busy = true;
+    const f = fixture();
+    const service = await createAccountSync({ ...f, mediaBusy: () => busy });
+    cleanups.push(service);
+    await service.configure({ cookiesText: 'synthetic' });
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(f.provider.importList).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.provider.importList).toHaveBeenCalledTimes(2);
+    busy = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.provider.importList).toHaveBeenCalledTimes(3);
+  });
+
+  it('warms new and changed image sources on roster heartbeats and reconciles all on profile refresh', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(2_000_000_000_000);
+    const f = fixture(),
+      onImported = vi.fn();
+    const profile = { username: 'fixture-account', followingCount: 2, avatarSourceUrl: null };
+    let rows = [42, 43].map((providerId) => ({
+      id: `stripchat:${providerId}`,
+      providerId,
+      handle: `fixture-${providerId}`,
+      avatarSourceUrl: `https://static-cdn.strpst.com/avatars/${providerId}`,
+    }));
+    const importAccount: NonNullable<AccountSyncOptions['provider']['importAccount']> = async (
+      ...args
+    ) => {
+      await args[4]?.(profile.username);
+      return { subjects: rows, profile };
+    };
+    const service = await createAccountSync({
+      ...f,
+      onImported,
+      provider: { ...f.provider, importAccount },
+    });
+    cleanups.push(service);
+    await service.configure({ cookiesText: 'fixture' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(onImported.mock.calls).toEqual([[['stripchat:42', 'stripchat:43']]]);
+    rows = [rows[0], { ...rows[1], avatarSourceUrl: rows[1].avatarSourceUrl + '-new' }];
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(onImported).toHaveBeenLastCalledWith(['stripchat:43']);
+    await service.refresh();
+    expect(onImported).toHaveBeenLastCalledWith(['stripchat:42', 'stripchat:43']);
+  });
+
   it('keeps the bound roster if an ordinary refresh reports a different owner', async () => {
     const f = fixture();
     const existing = { id: 'stripchat:42', providerId: 42, handle: 'Existing' };

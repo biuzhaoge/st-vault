@@ -56,20 +56,17 @@ export function registerLive(
       ),
     ),
   );
-  app.post('/api/subjects/:id/live', async (request, reply) =>
+  const opening = (reserve: boolean) => async (request: FastifyRequest, reply: FastifyReply) =>
     operation(request, reply, async (owner, signal) => {
       z.object({})
         .strict()
         .parse(request.body ?? {});
-      const id = subjectId.parse((request.params as { id: string }).id),
-        result = await live.create(
-          owner,
-          id,
-          signal,
-          request.headers['x-stv-replace-live'] === undefined
-            ? undefined
-            : idSchema.parse(request.headers['x-stv-replace-live']),
-        );
+      const id = subjectId.parse((request.params as { id: string }).id);
+      const previous = idSchema.optional().parse(request.headers['x-stv-replace-live']);
+      const reservation = idSchema.optional().parse(request.headers['x-stv-live-reservation']);
+      const result = reserve
+        ? await live.reserve(owner, id, signal, previous)
+        : await live.create(owner, id, signal, previous, reservation);
       if (signal.aborted || reply.raw.destroyed) {
         await live.destroy(owner, result.sessionId).catch(() => undefined);
         throw new LiveError('live_cancelled');
@@ -81,8 +78,9 @@ export function registerLive(
       reply.raw.once('close', abandon);
       reply.raw.once('finish', () => reply.raw.removeListener('close', abandon));
       return result;
-    }),
-  );
+    });
+  app.post('/api/subjects/:id/live-reservation', opening(true));
+  app.post('/api/subjects/:id/live', opening(false));
   app.get('/api/live/:id/manifest.m3u8', async (request, reply) =>
     operation(request, reply, async (owner, signal) => {
       const id = idSchema.parse((request.params as { id: string }).id),

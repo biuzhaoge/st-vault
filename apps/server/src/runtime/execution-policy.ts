@@ -88,7 +88,7 @@ export function deriveExecutionPolicy(input: Inputs): ExecutionPolicy {
     nodeHeapMb: bounded(memoryMb / 8, 256, 2048),
     previews: {
       decoderConcurrency: decoders,
-      networkConcurrency: bounded(network / 2, 1, 64),
+      networkConcurrency: bounded(network / 2, 1, 4),
       readConcurrency: Math.max(1, Math.floor(io / 2)),
       publishConcurrency: Math.max(1, Math.floor(io / 2)),
     },
@@ -97,8 +97,8 @@ export function deriveExecutionPolicy(input: Inputs): ExecutionPolicy {
       manifestConcurrency: network,
       mediaConcurrency: network,
       maxRequests: network * 4,
-      maxSessions: bounded(cpu * 4, 16, 128),
-      maxOwnerSessions: bounded(cpu * 4, 8, 64),
+      maxSessions: bounded(cpu, 2, 12),
+      maxOwnerSessions: bounded(cpu, 2, 8),
     },
     status: {
       publicConcurrency: network,

@@ -23,6 +23,31 @@ const row = (id: string, fromMs = 0, toMs = 1000): TrackData => ({
 const tick = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve();
 };
+it('keeps overlapping data available without marking an expanded viewport ready', async () => {
+  const loader = new TrackLoader(
+    (ids, p) =>
+      Promise.resolve(ids.map((id) => ({ subjectId: id, data: row(id, p.fromMs, p.toMs) }))),
+    vi.fn(),
+  );
+  try {
+    loader.update(plan(['a'], 1000, 2000));
+    await tick();
+    for (const [from, to] of [
+      [0, 2000],
+      [1000, 3000],
+      [0, 3000],
+    ]) {
+      expect(loader.get('a', from, to)).toEqual(row('a', 1000, 2000));
+      expect(loader.getVisible(['a'], from, to, 60).has('a')).toBe(false);
+    }
+    expect(loader.getVisible(['a'], 1200, 1800, 60).get('a')?.data).toBeDefined();
+    loader.update(plan(['a'], 0, 3000));
+    await tick();
+    expect(loader.getVisible(['a'], 0, 3000, 60).get('a')?.data).toEqual(row('a', 0, 3000));
+  } finally {
+    loader.close();
+  }
+});
 it('holds reads during fast scroll, keeps loaded data and resumes with the latest visible rows', async () => {
   const signals: AbortSignal[] = [];
   const fetch = vi.fn(async (ids: string[], p: TrackPlan, signal: AbortSignal) => {
@@ -227,6 +252,37 @@ it('lets ready rows pass a failed row, including when its error is retried later
   } finally {
     loader.close();
     warning.mockRestore();
+  }
+});
+it('lets completed rows past a stalled first wave after a brief ordering grace', async () => {
+  vi.useFakeTimers();
+  let finish!: () => void;
+  const changed = vi.fn();
+  const loader = new TrackLoader(
+    async ([id]) => {
+      if (id === 'upper')
+        await new Promise<void>((done) => {
+          finish = done;
+        });
+      return [{ subjectId: id, data: row(id) }];
+    },
+    changed,
+    64,
+    { batchSize: 1 },
+  );
+  try {
+    const ids = ['upper', 'below'];
+    loader.update(plan(ids));
+    await tick();
+    expect(loader.getVisible(ids, 0, 1000, 60).size).toBe(0);
+    const notifications = changed.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(220);
+    expect(changed.mock.calls.length).toBeGreaterThan(notifications);
+    expect(loader.getVisible(ids, 0, 1000, 60).get('below')?.data).toEqual(row('below'));
+  } finally {
+    finish();
+    loader.close();
+    vi.useRealTimers();
   }
 });
 it('fills two independent server execution waves before scheduling further visible rows', async () => {

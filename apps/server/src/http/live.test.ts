@@ -61,6 +61,46 @@ async function fixture(mediaBytes?: Uint8Array) {
   };
 }
 describe('authenticated local live proxy routes', () => {
+  it('withdraws a socket waiting for admission and grants the next viewer on DELETE', async () => {
+    const f = await fixture();
+    const headers = { 'x-fixture-owner': 'owner-A' };
+    try {
+      const origin = await f.app.listen({ host: '127.0.0.1', port: 0 });
+      const reserve = (signal?: AbortSignal) =>
+        fetch(`${origin}/api/subjects/stripchat:42/live-reservation`, {
+          method: 'POST',
+          headers,
+          signal,
+        });
+      const first = (await (await reserve()).json()) as { sessionId: string };
+      await (await reserve()).json();
+      let receive!: (signal: AbortSignal) => void;
+      const received = new Promise<AbortSignal>((resolve) => {
+        receive = resolve;
+      });
+      const original = f.live.reserve.bind(f.live);
+      vi.spyOn(f.live, 'reserve').mockImplementation((owner, subject, signal, previous) => {
+        receive(signal);
+        return original(owner, subject, signal, previous);
+      });
+      const controller = new AbortController();
+      const disconnect = expect(reserve(controller.signal)).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+      const socket = await received;
+      controller.abort();
+      await disconnect;
+      await vi.waitFor(() => expect(socket.aborted).toBe(true));
+      const next = reserve();
+      await fetch(`${origin}/api/live/${first.sessionId}`, { method: 'DELETE', headers });
+      const granted = await next;
+      expect(granted.status).toBe(200);
+      expect(await granted.json()).toHaveProperty('sessionId');
+      expect(f.downloads).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  });
   it('binds every manifest/media/DELETE to its owner and keeps remote URLs out of responses', async () => {
     const f = await fixture(),
       headers = { 'x-fixture-owner': 'owner-A' };

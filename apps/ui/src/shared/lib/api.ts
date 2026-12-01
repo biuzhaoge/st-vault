@@ -34,7 +34,7 @@ export class MutationOutcomeUnknown extends Error {
 interface RequestOptions extends RequestInit {
   retryReads?: boolean;
   /** Rebuildable playback leases retain their transport errors for bounded retries. */
-  operation?: 'mutation' | 'session';
+  operation?: 'mutation' | 'session' | 'reservation';
 }
 function waitForRetry(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -59,10 +59,14 @@ export async function request<T>(path: string, init?: RequestOptions): Promise<T
   const cancel = (): void => controller.abort(init?.signal?.reason);
   init?.signal?.addEventListener('abort', cancel, { once: true });
   if (init?.signal?.aborted) cancel();
-  const deadline = setTimeout(
-    () => controller.abort(new DOMException('Request timed out', 'TimeoutError')),
-    read ? 15000 : 30000,
-  );
+  // A viewer can legitimately wait for capacity until another viewer leaves.
+  const deadline =
+    operation === 'reservation'
+      ? undefined
+      : setTimeout(
+          () => controller.abort(new DOMException('Request timed out', 'TimeoutError')),
+          read ? 15000 : 30000,
+        );
   let notBeforeMs = 0;
   try {
     for (let attempt = 0; ; attempt++) {

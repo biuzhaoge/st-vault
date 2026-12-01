@@ -20,8 +20,10 @@ try {
   const subjects = new Map([
     [1, status('PUBLIC', 2000)],
     [2, status('OFFLINE')],
+    [3, status('OFFLINE')],
     [4, status('PRIVATE', 9000)],
     [5, status('OFFLINE')],
+    [6, status('OFFLINE')],
     [42, status('PUBLIC', 5000)],
     [300, { ...status('PUBLIC', 10000), archived: true }],
   ]);
@@ -54,6 +56,8 @@ try {
     });
   });
   const opens = [];
+  const reservations = [];
+  const progressReads = [];
   const releases = [];
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -61,6 +65,10 @@ try {
     const pathname = new URL(request.url()).pathname;
     const room = /^\/api\/subjects\/([^/]+)\/live$/.exec(pathname);
     if (room && request.method() === 'POST') opens.push(decodeURIComponent(room[1]));
+    const reserve = /^\/api\/subjects\/([^/]+)\/live-reservation$/.exec(pathname);
+    if (reserve) reservations.push(decodeURIComponent(reserve[1]));
+    const progress = /^\/api\/subjects\/([^/]+)\/live-progress$/.exec(pathname);
+    if (progress) progressReads.push(decodeURIComponent(progress[1]));
     if (request.method() === 'DELETE' && /^\/api\/live\/[^/]+$/.test(pathname))
       releases.push(pathname);
   });
@@ -169,6 +177,31 @@ try {
     'Names remain visible in the upper-left corner of each tile',
   );
   const initialWidth = (await tile(42).boundingBox()).width;
+  // The fixture's two ordinary owner slots are occupied. Only the head tile
+  // waits on HTTP, with no upstream opens or progress polling for waiting tiles.
+  subjects.set(3, status('PUBLIC', 800));
+  subjects.set(6, status('PUBLIC', 600));
+  await Promise.all([
+    page.waitForRequest((req) =>
+      req.url().endsWith(`/${encodeURIComponent(id(3))}/live-reservation`),
+    ),
+    refresh(),
+  ]);
+  await waitTiles([42, 1, 3, 6, 4]);
+  await tile(6).getByText('等待直播通道', { exact: true }).waitFor();
+  assert.ok(!reservations.includes(id(6)));
+  assert.ok(!opens.some((room) => room === id(3) || room === id(6)));
+  assert.ok(!progressReads.some((room) => room === id(3) || room === id(6)));
+  subjects.set(1, status('OFFLINE'));
+  await refresh();
+  await playing(`.monitor-tile[data-subject-id="${id(3)}"] video`);
+  assert.equal(reservations.filter((room) => room === id(3)).length, 1);
+  subjects.set(3, status('OFFLINE'));
+  subjects.set(6, status('OFFLINE'));
+  subjects.set(1, status('PUBLIC', 2000));
+  await refresh();
+  await waitTiles([42, 1, 4]);
+  await playing(`.monitor-tile[data-subject-id="${id(1)}"] video`);
   const previousReleases = releases.length;
   subjects.set(42, status('PRIVATE', 5000));
   subjects.set(1, status('OFFLINE'));
@@ -257,6 +290,7 @@ try {
   await page.unroute('**/api/live/*');
   const openingLease = Promise.withResolvers();
   const allowOpen = Promise.withResolvers();
+  const allowDelete = Promise.withResolvers();
   await page.route(`**/api/subjects/${encodeURIComponent(id(5))}/live`, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
@@ -273,8 +307,18 @@ try {
   try {
     const sessionId = await openingLease.promise;
     assert.ok(sessionId, 'The server admitted a monitor stream without sending its response yet');
+    await page.route(`**/api/live/${sessionId}`, async (route) => {
+      const response = await route.fetch();
+      await allowDelete.promise;
+      await route.fulfill({ response });
+    });
+    const deleting = page.waitForRequest(
+      (req) =>
+        new URL(req.url()).pathname === `/api/live/${sessionId}` && req.method() === 'DELETE',
+    );
     const beforeLateReturn = opens.length;
     await exit.click();
+    await deleting;
     await trigger.waitFor({ timeout: 3000 });
     await page.getByRole('button', { name: '在线', exact: true }).click();
     await row(2).click();
@@ -286,11 +330,12 @@ try {
         response.request().method() === 'DELETE' &&
         response.ok(),
     );
-    allowOpen.resolve();
+    allowDelete.resolve();
     await releasedLate;
     await playing('.studio-viewer .player-stage video');
     assert.deepEqual(opens.slice(beforeLateReturn), [id(2)]);
   } finally {
+    allowDelete.resolve();
     allowOpen.resolve();
   }
   assert.deepEqual(errors, []);

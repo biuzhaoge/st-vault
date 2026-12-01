@@ -124,7 +124,7 @@ export function useWorkbenchData(
     );
   useSyncRefresh(['system'], loadSystem, authenticated, detailOpen ? 'panel' : '', {
     onClock: true,
-    clockIntervalMs: detailOpen || trackingDeletion ? 0 : 60000,
+    clockIntervalMs: trackingDeletion ? 0 : detailOpen ? 15000 : 60000,
   });
   useSyncRefresh(
     ['events'],

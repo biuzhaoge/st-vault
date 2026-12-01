@@ -12,6 +12,7 @@ import { subjectDirectory, type LiveProgress, type Subject } from '@st-vault/api
 import { ApiError, request } from '../../shared/lib/api';
 import { tr } from '../../shared/lib/i18n';
 import { useSyncClock, useSyncRefresh } from '../../shared/lib/sync';
+import { liveCoverRefreshMs } from '../../shared/lib/image-loader';
 import { MediaSlot, sourceKey, type MediaSlotHandle, type PlayerSource } from '../player/MediaSlot';
 import { PlaybackNoticeContent } from '../player/PlaybackNoticeContent';
 import { PlaybackPosterImage } from '../player/PlaybackPoster';
@@ -53,7 +54,7 @@ export function MonitorCoverRefresh({
   children: ReactNode;
 }): JSX.Element {
   const [revision, setRevision] = useState(0);
-  useSyncClock(() => setRevision((previous) => previous + 1), enabled);
+  useSyncClock(() => setRevision((previous) => previous + 1), enabled, liveCoverRefreshMs);
   return <CoverRevisionContext.Provider value={revision}>{children}</CoverRevisionContext.Provider>;
 }
 
@@ -185,7 +186,7 @@ function MonitorStream({ subject, onUnauthorized, registerStream }: Props): JSX.
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<OpenResult>();
   const [progress, setProgress] = useState<{ attempt: number; value: LiveProgress }>();
-  const busyCount = useRef(0);
+  const [admittedAttempt, setAdmittedAttempt] = useState(-1);
   const connectionRetries = useRef(0);
   const failedAttempt = useRef(-1);
   const publicGeneration = useRef(0);
@@ -195,7 +196,6 @@ function MonitorStream({ subject, onUnauthorized, registerStream }: Props): JSX.
   const current = result?.attempt === attempt ? result : undefined;
   const update = progress?.attempt === attempt ? progress.value : null;
   const retry = (): void => {
-    busyCount.current = 0;
     connectionRetries.current = 0;
     setAttempt((value) => value + 1);
   };
@@ -224,21 +224,11 @@ function MonitorStream({ subject, onUnauthorized, registerStream }: Props): JSX.
     const stop = startMonitorStream(
       selected,
       (source) => {
-        busyCount.current = 0;
         setResult({ attempt, source });
       },
       (cause) => {
         if (cause instanceof ApiError && cause.status === 401) {
           latest.current.onUnauthorized();
-        } else if (cause instanceof ApiError && cause.message === 'live_busy') {
-          const base = Math.min(3000 * 2 ** busyCount.current, 15000);
-          const stagger = (selected.providerId % 113) * 34;
-          busyCount.current++;
-          setResult({
-            attempt,
-            notice: liveNotice({ phase: 'queued' })!,
-            retryAt: Math.max(cause.notBeforeMs, Date.now() + base + stagger),
-          });
         } else if (isMonitorOpenConnectionFailure(cause)) {
           connectionFailure(
             requestNotice(cause, true),
@@ -254,6 +244,7 @@ function MonitorStream({ subject, onUnauthorized, registerStream }: Props): JSX.
                 : undefined,
           });
       },
+      () => setAdmittedAttempt(attempt),
     );
     closeStream.current = stop;
     const unregister = registerStream(stop);
@@ -340,7 +331,7 @@ function MonitorStream({ subject, onUnauthorized, registerStream }: Props): JSX.
       }
       return undefined;
     },
-    !current || 'source' in current,
+    admittedAttempt === attempt && (!current || 'source' in current),
     `${subject.id}:${attempt}`,
   );
 
@@ -359,8 +350,9 @@ function MonitorStream({ subject, onUnauthorized, registerStream }: Props): JSX.
       />
     );
 
-  const notice = current?.notice ??
-    (update && liveNotice(update)) ?? {
+  const notice: PlaybackNotice = current?.notice ??
+    (update && liveNotice(update)) ??
+    (admittedAttempt !== attempt ? liveNotice({ phase: 'queued' }) : null) ?? {
       kind: 'loading',
       title: tr('请求直播会话'),
       detail: tr('正在向本机服务请求直播连接。'),

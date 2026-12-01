@@ -27,26 +27,54 @@ beforeEach(() => {
   read.mockResolvedValue({});
 });
 
-it('passes a live replacement lease only when replacing a previous stream', async () => {
-  await openLiveSource(subject, signal);
-  await openLiveSource(subject, signal, 'previous');
-  expect(read.mock.calls).toEqual([
-    [
-      '/api/subjects/test%3A42/live',
-      { method: 'POST', operation: 'session', signal, headers: undefined },
-    ],
-    [
-      '/api/subjects/test%3A42/live',
-      {
-        method: 'POST',
-        operation: 'session',
-        signal,
-        headers: { 'x-stv-replace-live': 'previous' },
-      },
-    ],
-  ]);
+it('shares a single reservation request across waiting consumers and cancels a queued intent locally', async () => {
+  let grant!: (id: { sessionId: string }) => void;
+  read.mockImplementation((path) =>
+    path.endsWith('/live-reservation')
+      ? new Promise((resolve) => {
+          grant = resolve;
+        })
+      : Promise.resolve({}),
+  );
+  const cancelled = new AbortController();
+  const first = openLiveSource(subject, signal, 'previous');
+  const second = openLiveSource(subject, cancelled.signal);
+  const third = openLiveSource(subject, signal);
+  const withdrawn = expect(second).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  cancelled.abort();
+  await withdrawn;
+  expect(read.mock.calls[0][1]?.headers).toEqual({ 'x-stv-replace-live': 'previous' });
+  grant({ sessionId: 'first' });
+  await first;
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+  grant({ sessionId: 'third' });
+  await third;
+  expect(
+    read.mock.calls.filter(([path]) => path.endsWith('/live')).map(([, init]) => init?.headers),
+  ).toEqual([{ 'x-stv-live-reservation': 'first' }, { 'x-stv-live-reservation': 'third' }]);
 });
 
+it('releases a replaced lease even when another page consumer is waiting for that slot', async () => {
+  let grant!: (value: { sessionId: string }) => void;
+  read.mockImplementation((path, init) => {
+    if (path === '/api/live/previous' && init?.method === 'DELETE') grant({ sessionId: 'first' });
+    if (path.endsWith('/live-reservation') && !grant)
+      return new Promise((resolve) => {
+        grant = resolve;
+      });
+    return Promise.resolve({ sessionId: 'replacement' });
+  });
+  const first = openLiveSource(subject, signal);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const replacement = openLiveSource(subject, signal, 'previous');
+  await Promise.all([first, replacement]);
+  expect(
+    read.mock.calls.some(
+      ([path, init]) => path === '/api/live/previous' && init?.method === 'DELETE',
+    ),
+  ).toBe(true);
+});
 it('retains the explicit unit and recovery gap policy for a deleted archive target', async () => {
   const reopened = await openArchiveSource(subject, 490, range, signal, {
     unitId: 'u',
