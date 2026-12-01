@@ -170,10 +170,10 @@ it('keeps unread media from adjoining blocks and bypasses cached colors for a pe
 });
 
 it('keeps ready half-days and retries only the half-day containing cold hours', async () => {
-  const fetch = vi.fn(async (ids: string[], from: number, to: number) => {
+  const fetch = vi.fn((ids: string[], from: number, to: number) => {
     const result = packet(ids, from, to);
     if (from === 0) result.rows[0].pendingRanges = [{ fromMs: half, toMs: half + width }];
-    return result;
+    return Promise.resolve(result);
   });
   const blocks = new DirectoryBlocks(fetch);
   const read = () =>

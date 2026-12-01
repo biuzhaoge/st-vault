@@ -16,7 +16,7 @@ it('materializes old footage on demand and invalidates only changed hours', asyn
   const read = () => readDirectoryHours(db, [id], ranges);
   const store = new DirectoryHours(
     db,
-    createCoverageReader(db, new PersonalStore(db), async () => 'test'),
+    createCoverageReader(db, new PersonalStore(db), () => Promise.resolve('test')),
   );
   try {
     await initializeCatalogSchema(db, 0);
@@ -57,7 +57,7 @@ it('refreshes pending likes, viewed ranges and accepted deletions before physica
   const id = 's';
   const store = new DirectoryHours(
     db,
-    createCoverageReader(db, new PersonalStore(db), async () => 'test'),
+    createCoverageReader(db, new PersonalStore(db), () => Promise.resolve('test')),
   );
   const ranges = [{ fromMs: 0, toMs: 3600000 }];
   async function cell() {
@@ -102,7 +102,7 @@ it('refreshes pending likes, viewed ranges and accepted deletions before physica
 
 it('discards an aggregate if the source changes during its snapshot, and reuses completed hours after reopening', async () => {
   const db = await openTestDatabase();
-  const coverage = createCoverageReader(db, new PersonalStore(db), async () => 'test');
+  const coverage = createCoverageReader(db, new PersonalStore(db), () => Promise.resolve('test'));
   let entered!: () => void, resume!: () => void;
   const started = new Promise<void>((resolve) => {
     entered = resolve;
@@ -144,6 +144,38 @@ it('discards an aggregate if the source changes during its snapshot, and reuses 
   } finally {
     resume();
     await store.close();
+    await db.close();
+  }
+});
+
+it('keeps the original portable table set and removes the derived tables with their catalog', async () => {
+  const db = await openTestDatabase();
+  const tables = () =>
+    db
+      .prepare(
+        'SELECT tablename FROM pg_tables WHERE schemaname=current_schema() ORDER BY tablename',
+      )
+      .all();
+  try {
+    await initializeCatalogSchema(db, 0);
+    const original = await tables();
+    const store = new DirectoryHours(
+      db,
+      createCoverageReader(db, new PersonalStore(db), () => Promise.resolve('test')),
+    );
+    await store.initialize();
+    expect(await tables()).toEqual(original);
+    const derived = () =>
+      db
+        .prepare(
+          "SELECT tablename FROM pg_tables WHERE schemaname='stv_directory_cache' AND tablename IN (?,?)",
+        )
+        .all(db.schema + '_hours', db.schema + '_progress');
+    expect(await derived()).toHaveLength(2);
+    await store.close();
+    await db.exec(`DROP SCHEMA "${db.schema}" CASCADE`);
+    expect(await derived()).toHaveLength(0);
+  } finally {
     await db.close();
   }
 });

@@ -14,6 +14,7 @@ interface Row {
 }
 interface Entry {
   data: TrackData;
+  pendingMs: number;
   pendingDelay: number;
   pendingRetryAt: number;
   scope: string;
@@ -207,16 +208,18 @@ export class TrackLoader {
           const rowKey = cacheKey(row.subjectId, plan);
           if (this.superseded(row.subjectId, plan, current.order)) continue;
           const previous = this.entries.get(rowKey);
-          const pendingDelay = row.data.pendingRanges?.length
-            ? Math.min(
-                5000,
-                previous?.scope === key && previous.pendingDelay ? previous.pendingDelay * 2 : 300,
-              )
+          const pendingMs =
+            row.data.pendingRanges?.reduce((sum, range) => sum + range.toMs - range.fromMs, 0) ?? 0;
+          const stalled =
+            previous?.scope === key && previous.pendingMs > 0 && pendingMs >= previous.pendingMs;
+          const pendingDelay = pendingMs
+            ? Math.min(5000, stalled ? previous.pendingDelay * 2 : 300)
             : 0;
           this.entries.delete(rowKey);
           // Keep usable data until the next read covers the newer observation.
           this.entries.set(rowKey, {
             data: row.data,
+            pendingMs,
             pendingDelay,
             pendingRetryAt: pendingDelay ? Date.now() + pendingDelay : 0,
             scope: current.invalidated.has(row.subjectId) ? '' : key,

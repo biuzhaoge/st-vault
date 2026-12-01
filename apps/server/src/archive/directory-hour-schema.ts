@@ -1,16 +1,29 @@
 import type { SqlDatabase } from '../database/sql.js';
 
-// Derived rows are deliberately outside portable checkpoints. Replaying source
-// mutations invalidates them through the same triggers as a live write.
+// Even older versions enumerate all physical tables in the catalog schema for
+// portable checkpoints. Keep the two rebuildable tables outside it. Their row
+// types belong to the catalog, so dropping the catalog drops both tables too.
 export async function initializeDirectoryHourSchema(db: SqlDatabase): Promise<void> {
-  await db.exec(`CREATE UNLOGGED TABLE IF NOT EXISTS directory_hours(
-    subject text NOT NULL,hour bigint NOT NULL,ready smallint NOT NULL DEFAULT 0,
-    cells jsonb,PRIMARY KEY(subject,hour));
-    CREATE INDEX IF NOT EXISTS directory_hour_dirty ON directory_hours(hour,subject) WHERE ready=0;
-    CREATE UNLOGGED TABLE IF NOT EXISTS directory_hour_progress(
-      subject text PRIMARY KEY,next_hour bigint NOT NULL);
+  const cache = 'stv_directory_cache.' + db.schema;
+  await db.exec(`DO $$ BEGIN
+      IF to_regnamespace('stv_directory_cache') IS NULL THEN
+        PERFORM pg_advisory_xact_lock(864034,1);
+        CREATE SCHEMA IF NOT EXISTS stv_directory_cache;
+      END IF;
+      IF to_regtype('directory_hour_record') IS NULL THEN
+        CREATE TYPE directory_hour_record AS (subject text,hour bigint,ready smallint,cells jsonb);
+        CREATE TYPE directory_progress_record AS (subject text,next_hour bigint);
+      END IF;
+    END $$;
+    CREATE UNLOGGED TABLE IF NOT EXISTS ${cache}_hours OF directory_hour_record(
+      PRIMARY KEY(subject,hour),ready WITH OPTIONS NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS ${db.schema}_dirty ON ${cache}_hours(hour,subject) WHERE ready=0;
+    CREATE UNLOGGED TABLE IF NOT EXISTS ${cache}_progress OF directory_progress_record(
+      PRIMARY KEY(subject),next_hour WITH OPTIONS NOT NULL);
+    CREATE OR REPLACE VIEW directory_hours AS SELECT * FROM ${cache}_hours;
+    CREATE OR REPLACE VIEW directory_hour_progress AS SELECT * FROM ${cache}_progress;
     CREATE OR REPLACE FUNCTION directory_dirty(s text,lo bigint,hi bigint) RETURNS void
-    LANGUAGE plpgsql AS $$
+    LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
     BEGIN
       -- Only claim and invalidate take this lock. The expensive aggregation
       -- runs in a separate read-only snapshot and never blocks recording.
@@ -18,7 +31,7 @@ export async function initializeDirectoryHourSchema(db: SqlDatabase): Promise<vo
       UPDATE directory_hours SET ready=0 WHERE subject=s AND ready<>0
         AND hour>=COALESCE(lo/3600000*3600000,0) AND (hi IS NULL OR hour<hi);
     END $$;
-    CREATE OR REPLACE FUNCTION directory_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+    CREATE OR REPLACE FUNCTION directory_changed() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
     DECLARE s text; lo bigint; hi bigint; unit_id text;
     BEGIN
       IF TG_TABLE_NAME='coverage_minutes' THEN

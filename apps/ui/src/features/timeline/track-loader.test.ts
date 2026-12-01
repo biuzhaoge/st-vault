@@ -259,14 +259,17 @@ it('lets completed rows past a stalled first wave immediately', async () => {
 it('batches a viewport and only polls the rows with cold hours', async () => {
   vi.useFakeTimers();
   const visible = Array.from({ length: 30 }, (_, i) => String(i));
-  const fetch = vi.fn(async (ids: string[]) =>
-    ids.map((id) => ({
-      subjectId: id,
-      data: {
-        ...row(id),
-        pendingRanges: id === '0' && fetch.mock.calls.length <= 2 ? [{ fromMs: 0, toMs: 500 }] : [],
-      },
-    })),
+  const fetch = vi.fn((ids: string[]) =>
+    Promise.resolve(
+      ids.map((id) => ({
+        subjectId: id,
+        data: {
+          ...row(id),
+          pendingRanges:
+            id === '0' && fetch.mock.calls.length <= 2 ? [{ fromMs: 0, toMs: 500 }] : [],
+        },
+      })),
+    ),
   );
   const loader = new TrackLoader(fetch, vi.fn());
   try {
@@ -624,5 +627,32 @@ it('preserves overlapping reads during scroll and ignores edits outside a cached
     await tick();
   } finally {
     loader.close();
+  }
+});
+
+it('backs off when cold work stalls and checks sooner after progress', async () => {
+  vi.useFakeTimers();
+  const remaining = [900, 900, 400, 0];
+  const fetch = vi.fn(() => {
+    const toMs = remaining.shift();
+    return Promise.resolve([
+      { subjectId: 'a', data: { ...row('a'), pendingRanges: toMs ? [{ fromMs: 0, toMs }] : [] } },
+    ]);
+  });
+  const loader = new TrackLoader(fetch, vi.fn());
+  try {
+    loader.update(plan(['a']));
+    await tick();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(599);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  } finally {
+    loader.close();
+    vi.useRealTimers();
   }
 });
