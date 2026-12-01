@@ -2293,18 +2293,18 @@ try {
   await page.waitForFunction(
     () => document.querySelector('.snapshot-pages output')?.textContent === '1 / 3',
   );
-  // Cross the final fragment of unit 29 using the real video clock, then
-  // verify pagination and the current-unit indication follow together.
-  await page.locator('video[data-media-slot="active"]').evaluate(async (video) => {
-    video.currentTime = 59.7;
-    await video.play();
-  });
+  // Each manifest has its own media clock. Accelerate playback across the
+  // startup-to-continuation handover until the footage reaches the next page.
+  await active().evaluate((video) => video.play());
   try {
-    await page.waitForFunction(
-      () =>
+    await page.waitForFunction(() => {
+      const video = document.querySelector('video[data-media-slot="active"]');
+      if (video && video.playbackRate !== 8) video.playbackRate = 8;
+      return (
         document.querySelector('.snapshot-pages output')?.textContent === '2 / 3' &&
-        !!document.querySelector('.snapshot-cell button[aria-current="time"]'),
-    );
+        !!document.querySelector('.snapshot-cell button[aria-current="time"]')
+      );
+    });
   } catch (error) {
     console.error(
       '[qa] Unit page follow failed',
@@ -2329,7 +2329,10 @@ try {
     );
     throw error;
   }
-  await page.locator('video[data-media-slot="active"]').evaluate((video) => video.pause());
+  await active().evaluate((video) => {
+    video.pause();
+    video.playbackRate = 1;
+  });
   await wakeSnapshots();
   await turnSnapshots(-1);
   await page.waitForFunction(
