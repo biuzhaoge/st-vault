@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { request } from './api';
+import { activateClient, clientId, endClient } from './workspace-client';
 afterEach(() => {
+  activateClient();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -32,8 +34,7 @@ it('distinguishes a read deadline from intentional scope cancellation', async ()
   controller.abort();
   await cancelled;
 });
-it('keeps a capacity wait idle past the mutation deadline until its consumer leaves', async () => {
-  vi.useFakeTimers();
+it('binds calls to their owner, aborts them on takeover and keeps explicit login available', async () => {
   const fetcher = vi.fn(
     (_path: string, options: RequestInit) =>
       new Promise((_resolve, reject) =>
@@ -43,19 +44,16 @@ it('keeps a capacity wait idle past the mutation deadline until its consumer lea
       ),
   );
   vi.stubGlobal('fetch', fetcher);
-  const controller = new AbortController();
-  const cancelled = expect(
-    request('/api/reservation', {
-      method: 'POST',
-      operation: 'reservation',
-      signal: controller.signal,
-    }),
-  ).rejects.toMatchObject({ name: 'AbortError' });
-  await vi.advanceTimersByTimeAsync(120000);
-  expect(fetcher.mock.calls[0][1].signal?.aborted).toBe(false);
-  controller.abort();
+  const cancelled = expect(request('/api/subjects')).rejects.toMatchObject({ name: 'AbortError' });
+  expect(new Headers(fetcher.mock.calls[0][1].headers).get('x-stv-client')).toBe(clientId());
+  endClient('replaced');
   await cancelled;
+  await expect(request('/api/subjects')).rejects.toMatchObject({ name: 'AbortError' });
   expect(fetcher).toHaveBeenCalledOnce();
+  const signIn = vi.fn().mockResolvedValue(Response.json({ ok: true }));
+  vi.stubGlobal('fetch', signIn);
+  await request('/api/login', { method: 'POST' });
+  expect(signIn).toHaveBeenCalledOnce();
 });
 it.each(['POST', 'DELETE'])(
   'bounds %s transport waits without replaying uncertain writes',
@@ -100,6 +98,18 @@ it('keeps definitive admission errors distinct from transport uncertainty', asyn
   await expect(request('/api/synthetic', { method: 'POST' })).rejects.toMatchObject({
     name: 'MutationOutcomeUnknown',
   });
+});
+it('adds the public owner id only to first-party API requests', async () => {
+  const fetcher = vi
+    .fn<(path: string, options: RequestInit) => Promise<Response>>()
+    .mockImplementation(() => Promise.resolve(Response.json({ ok: true })));
+  vi.stubGlobal('fetch', fetcher);
+  await request('/api/system', { headers: { 'x-stv-system-view': 'summary' } });
+  await request('https://external.example/api/system');
+  const [first, external] = fetcher.mock.calls.map(([, options]) => new Headers(options.headers));
+  expect(first.get('x-stv-client')).toBe(clientId());
+  expect(first.get('x-stv-system-view')).toBe('summary');
+  expect(external.has('x-stv-client')).toBe(false);
 });
 it('does not send a write cancelled before submission', async () => {
   const fetcher = vi.fn();

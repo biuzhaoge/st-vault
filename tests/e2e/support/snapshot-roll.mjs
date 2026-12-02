@@ -1,3 +1,4 @@
+import { activeRequest } from './active-client.mjs';
 import assert from 'node:assert/strict';
 import { unitPacket, unitRequest, unitId } from './snapshot-units.mjs';
 
@@ -28,7 +29,9 @@ export async function verifySnapshotRoll(page, subjectId, wake) {
   const window = await page
     .locator('.viewer-focus')
     .evaluate((node) => ({ fromMs: Number(node.dataset.from), toMs: Number(node.dataset.to) }));
-  const response = await page.request.get(
+  const response = await activeRequest(
+    page,
+    'GET',
     new URL(
       `/api/subjects/${encodeURIComponent(subjectId)}/snapshot-pages?at=${window.toMs}&from=${window.fromMs}&to=${window.toMs}`,
       page.url(),
@@ -38,7 +41,9 @@ export async function verifySnapshotRoll(page, subjectId, wake) {
   assert(template.items.length);
   window.fromMs = window.toMs - 1800000;
   template = await (
-    await page.request.get(
+    await activeRequest(
+      page,
+      'GET',
       new URL(
         `/api/subjects/${encodeURIComponent(subjectId)}/snapshot-pages?at=${window.toMs}&from=${window.fromMs}&to=${window.toMs}`,
         page.url(),

@@ -13,6 +13,7 @@ import { deletionBatchSize, deletionPlanPageSize, DeletionStore } from './deleti
 import { DeletionIntents } from './deletion-intents.js';
 import { MediaSelectionStore } from './media-selection-store.js';
 import { Metadata } from './metadata.js';
+import { RecordingUnitIndex } from './unit-index.js';
 import { spawn } from 'node:child_process';
 
 let postgres: TestPostgresServer;
@@ -111,6 +112,7 @@ it('advances a backed-off deletion intent when manually retried after storage re
   });
   const subjectId = 'stripchat:42';
   const commandId = randomUUID();
+  const midnight = Date.parse('2025-05-02T00:00:00+08:00');
   try {
     await archive.upsertSubjects([{ id: subjectId, providerId: 42, handle: 'fixture' }]);
     await archive.commit({
@@ -120,16 +122,28 @@ it('advances a backed-off deletion intent when manually retried after storage re
       init: null,
       bytes: new Uint8Array([1]),
       durationSeconds: 2,
-      wallStartMs: 60000,
+      wallStartMs: midnight - 500,
       timeBasis: 'source-pdt',
       uncertaintyMs: 0,
       discontinuity: false,
     });
+    const before = await archive.syncRevisions();
+    const changes = vi.fn();
+    archive.subscribeMedia!(changes);
     const accepted = await archive.admitDeletion!(subjectId, commandId, {
       kind: 'range',
       mode: 'all',
-      fromMs: 60000,
-      toMs: 120000,
+      fromMs: midnight,
+      toMs: midnight + 1000,
+    });
+    const affected = { subjectId, fromMs: midnight - 500, toMs: midnight + 1500 };
+    expect((await archive.syncRevisions(before.media)).changes).toEqual([
+      expect.objectContaining(affected),
+    ]);
+    expect(changes).toHaveBeenCalledExactlyOnceWith({
+      kind: 'delete',
+      visibilityChanged: true,
+      ...affected,
     });
     await archive.resumeDeletions!();
     expect((await archive.deletionJobs!())[0]).toMatchObject({
@@ -146,7 +160,7 @@ it('advances a backed-off deletion intent when manually retried after storage re
       processed: 1,
       error: null,
     });
-    const coverage = await archive.coverage(subjectId, 60000, 120000);
+    const coverage = await archive.coverage(subjectId, midnight - 500, midnight + 1500);
     expect(coverage.revision).toBe(accepted.deletionRevision);
   } finally {
     await archive.close();
@@ -548,6 +562,30 @@ it('continues an accepted unliked deletion across later unfavorites without expa
     expect(
       (await archive.timeline(id, 60000, 180000)).segments.map(({ id: segment }) => segment),
     ).toEqual([liked.id]);
+    const later = await commit(125000);
+    const indexWait = vi.spyOn(RecordingUnitIndex.prototype, 'wait');
+    const { rows } = await archive
+      .workbenchRows([id], 60000, 180000, 1, [id])
+      .then((response) => {
+        expect(indexWait).not.toHaveBeenCalled();
+        return response;
+      })
+      .finally(() => indexWait.mockRestore());
+    expect(rows[0].coverage.protectedSpans).toEqual([]);
+    expect(rows[0].coverage.visibleUnitRanges).toEqual([
+      {
+        fromMs: 60000,
+        toMs: 180000,
+        revision: (await archive.syncRevisions()).media,
+        spans: [
+          { fromMs: 60000, toMs: 62000 },
+          { fromMs: 125000, toMs: 127000 },
+        ],
+      },
+    ]);
+    expect(rows[0].coverage.visibleUnitRanges![0].revision).toBeGreaterThan(
+      original.deletionRevision!,
+    );
     const closing = archive.close();
     release();
     await closing;
@@ -563,7 +601,7 @@ it('continues an accepted unliked deletion across later unfavorites without expa
     const remaining = (await archive.timeline(id, 60000, 180000)).segments.map(
       ({ id: segment }) => segment,
     );
-    expect(remaining).toEqual([liked.id]);
+    expect(remaining).toEqual([liked.id, later.id]);
     expect(remaining).not.toContain(unliked.id);
   } finally {
     release();

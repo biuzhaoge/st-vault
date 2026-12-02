@@ -74,11 +74,11 @@ it('only treats transient open errors as connection failures', () => {
     new DOMException('Request timed out', 'TimeoutError'),
     new ApiError('live_unavailable', 503, 'source'),
     new ApiError('request throttled', 429),
+    new ApiError('live_busy', 429),
     new ApiError('request timeout', 408),
   ])
     expect(isMonitorOpenConnectionFailure(cause)).toBe(true);
   for (const cause of [
-    new ApiError('live_busy', 429),
     new ApiError('unauthorized', 401),
     new ApiError('live_not_public', 409, 'private'),
     new ApiError('live_not_public', 409, 'offline'),

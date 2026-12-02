@@ -14,15 +14,16 @@ export type StatusHelpId =
 type Setting = 'pollMs' | 'retentionDays' | 'minFreeBytes';
 const entries: Record<StatusHelpId, { description: string; setting?: Setting }> = {
   recording: {
-    description: '统计正在保存公开直播的主播。直播结束或触发存储保护时停止录制。',
+    description:
+      '已写入首个分片且仍在录制的主播数。切换标签页或关闭监控墙后录制继续，磁盘空间不足时暂停。',
     setting: 'minFreeBytes',
   },
   'auto-recording': {
     description:
-      '统计已开启自动录制的主播。可用序号下方的开关单独调整，也可在设置中使用「全部主播录制」。',
+      '统计已开启自动录制的主播。点击主播序号可单独调整，也可在设置中使用「全部主播录制」。',
   },
   'recording-start': {
-    description: '统计正在排队或获取直播流的主播。收到并写入首个分片后计入录制中。',
+    description: '正在确认公开状态或接入直播源的主播数。首个分片写入后计入「录制中」。',
   },
   'recording-reconnect': {
     description:
@@ -45,12 +46,11 @@ const entries: Record<StatusHelpId, { description: string; setting?: Setting }> 
     setting: 'pollMs',
   },
   'cover-sync': {
-    description: '连接账户后预取关注主播的默认封面。清单刷新时补齐新图，直播预览随状态更新。',
+    description: '浏览器请求封面时才检查图片版本。可见直播预览按需刷新，下载失败时保留已有图片。',
   },
   'avatar-sync': {
     description:
-      '连接账户后预取关注主播的头像。清单刷新时下载新增或有变化的头像，供历史等位置使用。',
-    setting: 'pollMs',
+      '打开需要主播头像的界面时才检查并下载。已有图片可继续显示，后续请求会按退避间隔重试。',
   },
   'client-sync': {
     description: '通过 SSE 通知浏览器更新列表、时间线和状态。重连后刷新当前视图。',
@@ -74,6 +74,10 @@ const entries: Record<StatusHelpId, { description: string; setting?: Setting }> 
   'archive-index': {
     description:
       '为录像分片整理单元索引，供时间线、截图和回放定位使用。需要补建的历史索引在后台处理。',
+  },
+  'timeline-index-migration': {
+    description:
+      '升级后自动按主播迁移时间线摘要，优先处理正在查看的时段。关闭面板后迁移继续，打开面板才读取详细进度。',
   },
   'favorite-materialization': {
     description: '将已保存的收藏操作分批写入媒体库索引，供收藏列表和保留期清理使用。',

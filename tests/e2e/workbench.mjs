@@ -1,3 +1,4 @@
+import { activeRequest } from './support/active-client.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -836,8 +837,8 @@ try {
       ?.textContent.includes('doppiocdn.org'),
   );
   assert.equal(
-    (await page.request.get(origin + '/api/network/routes').then((r) => r.json())).preferences
-      .cdnHost,
+    (await activeRequest(page, 'GET', origin + '/api/network/routes').then((r) => r.json()))
+      .preferences.cdnHost,
     'edge-hls.doppiocdn.org',
   );
   await settleGlass();
@@ -928,7 +929,9 @@ try {
   );
   const recordingCounts = await page.evaluate(async () => {
     const [system, subjects] = await Promise.all(
-      ['/api/system', '/api/subjects'].map(async (url) => (await fetch(url)).json()),
+      ['/api/system', '/api/subjects'].map(async (url) =>
+        (await fetch(url, { headers: { 'x-stv-client': history.state.stvClient } })).json(),
+      ),
     );
     return [system.capture.active, subjects.filter((subject) => subject.autoRecord).length];
   });
@@ -983,7 +986,9 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.program-timeline, .program-gap, .program-marker').count(), 0);
   report.checks.runtimeOverlayRemoved = true;
-  const accountState = await (await context.request.get(`${origin}/api/account-sync`)).json();
+  const accountState = await (
+    await activeRequest(page, 'GET', `${origin}/api/account-sync`)
+  ).json();
   let cookieIssue = null;
   let loginOrigin = accountState.origin ?? 'https://stripchat.com';
   let followingCount = 300;
@@ -1066,7 +1071,7 @@ try {
   report.checks.accountDomainHealth = true;
   await context.unroute('**/api/account-sync');
   await context.unroute('**/api/account-sync/avatar?*');
-  const keyState = await (await context.request.get(`${origin}/api/keys`)).json();
+  const keyState = await (await activeRequest(page, 'GET', `${origin}/api/keys`)).json();
   await context.route('**/api/keys', (route) =>
     route.fulfill({ json: { ...keyState, keyCount: 1 } }),
   );
@@ -1148,8 +1153,13 @@ try {
       }
     await route.fulfill({ response, json: packet });
   });
-  await page.evaluate(() =>
-    window.dispatchEvent(new CustomEvent('stv-sync', { detail: ['subjects'] })),
+  // The fixture has just replaced this broadcaster's recording coverage.
+  await page.evaluate(
+    (id) =>
+      window.dispatchEvent(
+        new CustomEvent('stv-sync', { detail: { topics: ['timeline'], timelineSubjectIds: [id] } }),
+      ),
+    info.subjectId,
   );
   await page.waitForFunction(
     (id) => !document.querySelector('[data-subject-id="' + id + '"] .track-clip'),
@@ -1315,31 +1325,31 @@ try {
   const endHandle = page.getByRole('slider', { name: '视窗终点', exact: true });
   const setDays = async (days) => {
     await startHandle.press('End');
-    for (let i = 0.5; i < days; i += 0.5) await startHandle.press('ArrowLeft');
+    for (let i = 1; i < days; i++) await startHandle.press('ArrowLeft');
   };
   assert.equal(await page.locator('.day-span-options').count(), 0);
-  for (const days of [0.5, 1, 1.5, 2, 3, 4, 5, 6, 7]) {
+  for (const days of [1, 2, 3, 4, 5, 6, 7]) {
     await setDays(days);
     current = await view();
-    assert.equal((current.from - dayStart(current.from)) % (day / 2), 0);
+    assert.equal((current.from - dayStart(current.from)) % day, 0);
     assert.equal(current.to - current.from, days * day);
     const panCount = await page.evaluate(() => window.__qaPanAnimations);
-    await page.getByRole('button', { name: '前12小时', exact: true }).click();
+    await page.getByRole('button', { name: '前一天', exact: true }).click();
     const after = await view();
-    assert.equal(after.from - current.from, -day / 2);
-    assert.equal(after.to - current.to, -day / 2);
+    assert.equal(after.from - current.from, -day);
+    assert.equal(after.to - current.to, -day);
     assert(await page.evaluate((before) => window.__qaPanAnimations > before, panCount));
-    await page.getByRole('button', { name: '后12小时', exact: true }).click();
+    await page.getByRole('button', { name: '后一天', exact: true }).click();
     assert.deepEqual(await view(), current);
-    assert(await page.getByRole('button', { name: '后12小时', exact: true }).isDisabled());
+    assert(await page.getByRole('button', { name: '后一天', exact: true }).isDisabled());
   }
   report.checks.calendar = {
-    spans: [0.5, 1, 1.5, 2, 3, 4, 5, 6, 7],
-    halfDayBoundary: true,
+    spans: [1, 2, 3, 4, 5, 6, 7],
+    dayBoundary: true,
     stepByTwelveHours: true,
     stableClock: true,
   };
-  console.log('[qa] Half-day controls passed');
+  console.log('[qa] Calendar-day controls passed');
   await setDays(1);
   const originalView = await view();
   const positionBar = page.getByRole('group', { name: '视图位置与跨度' });
@@ -1375,7 +1385,7 @@ try {
   await endHandle.press('ArrowLeft');
   assert.deepEqual(await view(), {
     from: originalView.from - 2 * day,
-    to: originalView.to - day / 2,
+    to: originalView.to - day,
   });
   const endBox = await endHandle.boundingBox();
   await page.mouse.move(endBox.x + endBox.width / 2, endBox.y + endBox.height / 2);
@@ -1402,7 +1412,7 @@ try {
   await page.mouse.wheel(0, -100);
   await page.waitForFunction(
     (from) => Number(document.querySelector('.track-row .track-lane')?.dataset.from) === from,
-    originalView.from - 2.5 * day,
+    originalView.from - 3 * day,
   );
   await page.mouse.wheel(100, 0);
   await page.waitForFunction(
@@ -1436,24 +1446,23 @@ try {
   await page.mouse.move(
     gripBox.x +
       gripBox.width / 2 +
-      (bounds.width - gripBox.width) / Number(await grip.getAttribute('aria-valuemax')) / 2,
+      (bounds.width - gripBox.width) / Number(await grip.getAttribute('aria-valuemax')),
     gripBox.y + gripBox.height / 2,
     { steps: 8 },
   );
   await page.mouse.up();
-  assert.deepEqual(await view(), { from: beforeGrip.from + day / 2, to: beforeGrip.to + day / 2 });
+  assert.deepEqual(await view(), { from: beforeGrip.from + day, to: beforeGrip.to + day });
   await grip.press('ArrowLeft');
   assert.deepEqual(await view(), beforeGrip);
-  report.checks.navigatorGrip = { halfDayDrag: true, noEndpointMarks: true, cursors: true };
+  report.checks.navigatorGrip = { dayDrag: true, noEndpointMarks: true, cursors: true };
   await endHandle.press('End');
   await setDays(2);
   // Verify whole-day centering on an explicitly midnight-aligned window.
-  if ((await view()).to !== dayStart((await view()).to))
-    await page.getByRole('button', { name: '前12小时', exact: true }).click();
+  assert.equal((await view()).to, dayStart((await view()).to));
   const classes = await page
     .locator('.timeline-grid > .timeline-scene > i')
     .evaluateAll((nodes) => [...new Set(nodes.map((node) => node.className))]);
-  assert.deepEqual(classes.sort(), ['division-day', 'division-half-day', 'division-hour']);
+  assert.deepEqual(classes.sort(), ['division-day', 'division-hour']);
   const dateCenters = await page
     .locator('.time-ruler-row .ruler-date:not([aria-hidden="true"])')
     .evaluateAll((nodes) => nodes.map((node) => parseFloat(node.style.left)));
@@ -1463,24 +1472,24 @@ try {
   });
   await page.screenshot({ path: path.join(outputRoot, 'timeline-navigation.png') });
   report.checks.calendarHandles = {
-    halfDaySnap: true,
+    daySnap: true,
     fixedOppositeBoundary: true,
     previewBeforeCommit: true,
     wheelBothAxes: true,
-    threeDivisionLevels: true,
+    twoDivisionLevels: true,
     centeredDates: true,
   };
   await setDays(1);
   for (
     let remaining = 14;
-    await page.getByRole('button', { name: '后12小时', exact: true }).isEnabled();
+    await page.getByRole('button', { name: '后一天', exact: true }).isEnabled();
     remaining--
   ) {
     assert(remaining > 0);
-    await page.getByRole('button', { name: '后12小时', exact: true }).click();
+    await page.getByRole('button', { name: '后一天', exact: true }).click();
     assert((await view()).to <= currentDayEnd(Date.now()));
   }
-  assert(await page.getByRole('button', { name: '后12小时', exact: true }).isDisabled());
+  assert(await page.getByRole('button', { name: '后一天', exact: true }).isDisabled());
   report.checks.futureNavigationBlocked = true;
   current = await view();
   let openingPhase = 'checking';
@@ -1604,7 +1613,7 @@ try {
   assert.equal(await playerFormerNames.getAttribute('title'), previousName);
   assert.equal(await subjectCover.locator('.subject-name').textContent(), '00 演示直播');
   assert.equal(await subjectCover.getAttribute('title'), `00 演示直播 · ${info.subjectId}`);
-  const savedProfile = await (await context.request.get(origin + '/api/subjects')).json();
+  const savedProfile = await (await activeRequest(page, 'GET', origin + '/api/subjects')).json();
   assert.deepEqual(savedProfile.find((row) => row.id === info.subjectId).formerNames, [
     previousName,
   ]);
@@ -1628,12 +1637,16 @@ try {
     .evaluate((button) => {
       const frame = document.querySelector('.studio-viewer').getBoundingClientRect();
       const box = button.getBoundingClientRect();
+      const icon = button.querySelector('svg').getBoundingClientRect();
       return {
         titleY: frame.top + box.height / 2,
         connectorY: box.top + box.height / 2,
         gap: frame.right - box.right,
         size: box.width,
-        iconWidth: button.querySelector('svg').getBoundingClientRect().width,
+        iconWidth: icon.width,
+        iconCentered:
+          Math.abs(icon.left + icon.right - box.left - box.right) < 1 &&
+          Math.abs(icon.top + icon.bottom - box.top - box.bottom) < 1,
       };
     });
   assert(
@@ -1643,6 +1656,7 @@ try {
   assert(Math.abs(titleConnection.gap) < 1, JSON.stringify(titleConnection));
   assert.equal(titleConnection.size, 32);
   assert.equal(titleConnection.iconWidth, 24);
+  assert(titleConnection.iconCentered);
   await page.screenshot({ path: path.join(outputRoot, 'title-connection.png') });
   const publicCell = await page
     .locator('[data-subject-id="' + info.subjectId + '"] .track-label')
@@ -1905,7 +1919,7 @@ try {
   // The fixture includes recent footage from yesterday when run just after
   // midnight. Navigate to it before drawing; scrolling cannot reveal another day.
   if (info.archiveStart < current.from) {
-    await page.getByRole('button', { name: '前12小时', exact: true }).click();
+    await page.getByRole('button', { name: '前一天', exact: true }).click();
     await page.waitForFunction(
       (at) => Number(document.querySelector('.track-lane')?.getAttribute('data-from')) <= at,
       info.archiveStart,
@@ -2065,7 +2079,7 @@ try {
     layer: getComputedStyle(node).zIndex,
     cap: getComputedStyle(node, '::before').content,
   }));
-  assert.equal(playheadStyle.width, '3px');
+  assert.equal(playheadStyle.width, '2px');
   assert.equal(playheadStyle.layer, '4');
   assert.notEqual(playheadStyle.cap, 'none');
   await page.waitForFunction(() => {
@@ -2256,7 +2270,22 @@ try {
   );
   // At a multi-day scale one second is subpixel; leave a real pointer-sized
   // margin so browser coordinate quantization cannot land inside the first fragment.
-  await page.mouse.move(historyX(historyWindow.toMs) + 3, historyBox.y + 40);
+  const historyStart = await lane().evaluate(
+    (node, requestedX) => {
+      const bounds = node.getBoundingClientRect();
+      const x = Math.min(bounds.right - 1, requestedX);
+      // A short, existing selection has intentionally wide endpoint hit targets.
+      // Start this new selection on the lane itself, reserving the handles for resize tests.
+      const y = [bounds.top + 40, bounds.top + 1, bounds.bottom - 1].find((at) => {
+        const hit = document.elementFromPoint(x, at);
+        return hit && node.contains(hit) && !hit.closest('[data-edge]');
+      });
+      if (y === undefined) throw new Error('No timeline lane surface at the drag start');
+      return { x, y };
+    },
+    historyX(historyWindow.toMs) + 3,
+  );
+  await page.mouse.move(historyStart.x, historyStart.y);
   await page.mouse.down();
   await page.mouse.move(historyX(historyWindow.fromMs) - 2, historyBox.y + 40, { steps: 8 });
   await page.mouse.up();
@@ -2270,7 +2299,9 @@ try {
     return Number(node?.dataset.from) === fromMs && Number(node?.dataset.to) === toMs;
   }, historyWindow);
   const historyPacket = await (
-    await context.request.get(
+    await activeRequest(
+      page,
+      'GET',
       `${origin}/api/subjects/${encodeURIComponent(info.subjectId)}/snapshot-pages?at=${historyWindow.fromMs}&from=${historyWindow.fromMs}&to=${historyWindow.toMs}&limit=30`,
     )
   ).json();
@@ -2423,7 +2454,9 @@ try {
     () => !document.querySelector('.snapshot-grid button[data-unit-index][data-liked="true"]'),
   );
   report.checks.rangeFavorites = { individualDoubleClick: true, unlikeRange: true };
-  const snapshot = await context.request.get(
+  const snapshot = await activeRequest(
+    page,
+    'GET',
     `${origin}/api/subjects/${encodeURIComponent(info.subjectId)}/snapshots/${info.archiveStart + 1000}.jpg`,
   );
   assert.equal(
@@ -2525,7 +2558,7 @@ try {
   }, subjectRowHeight);
   await page.waitForTimeout(100);
   const anchored = await scrollAnchor();
-  let refreshedSubjects = await (await context.request.get(`${origin}/api/subjects`)).json();
+  let refreshedSubjects = await (await activeRequest(page, 'GET', `${origin}/api/subjects`)).json();
   await context.route('**/api/subjects', (route) => route.fulfill({ json: refreshedSubjects }));
   const refreshSubjects = async () => {
     const response = page.waitForResponse(
@@ -2605,7 +2638,7 @@ try {
   assert((await scroller.locator('.track-row').count()) < 25);
   await context.unroute('**/api/subjects');
   await refreshSubjects();
-  const offlineSamples = (await (await context.request.get(`${origin}/api/subjects`)).json())
+  const offlineSamples = (await (await activeRequest(page, 'GET', `${origin}/api/subjects`)).json())
     .filter(
       (subject) => !subject.archived && !['PUBLIC', 'PRIVATE'].includes(subject.providerStatus),
     )
@@ -2876,6 +2909,8 @@ try {
   } finally {
     await touchContext.close();
   }
+  await page.getByRole('heading', { name: '此标签页已下线', exact: true }).waitFor();
+  await page.getByLabel('6 位 PIN', { exact: true }).fill('012345');
   await page.getByRole('button', { name: '退出', exact: true }).click();
   await page.getByRole('heading', { name: 'PIN 解锁', exact: true }).waitFor();
   assert.equal(await page.locator('.auth-card input[type="password"]').count(), 1);

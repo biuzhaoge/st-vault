@@ -1,3 +1,4 @@
+import { activeRequest } from './support/active-client.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -88,7 +89,7 @@ async function finishPin({ failSessionRead = false } = {}) {
       await page.getByRole('button', { name: '重试进入', exact: true }).click();
     }
     await page.locator('.app-shell').waitFor();
-    const session = await (await context.request.get(origin + '/api/session')).json();
+    const session = await (await activeRequest(page, 'GET', origin + '/api/session')).json();
     assert.equal(session.authenticated, true);
     assert.equal(session.credential, 'pin');
     assert.equal(session.setupAuthorized, false);
@@ -171,7 +172,7 @@ try {
   await keyInput.fill('onboarding sample-key');
   await keyPanel.getByRole('button', { name: '添加密钥', exact: true }).click();
   await keyPanel.getByText('请填写“密钥名:密钥值”。', { exact: true }).waitFor();
-  assert.equal((await (await context.request.get(origin + '/api/keys')).json()).keyCount, 0);
+  assert.equal((await (await activeRequest(page, 'GET', origin + '/api/keys')).json()).keyCount, 0);
   await keyInput.fill('onboarding:sample-key');
   await keyPanel.getByRole('button', { name: '添加密钥', exact: true }).click();
   await keyPanel.getByText('onboarding', { exact: true }).waitFor();
@@ -183,15 +184,17 @@ try {
   await keyPanel.getByText('replacement', { exact: true }).waitFor();
   await keyPanel.getByText('new-sample-key', { exact: true }).waitFor();
   assert.equal(await keyPanel.getByText('onboarding', { exact: true }).count(), 0);
-  assert.equal((await (await context.request.get(origin + '/api/keys')).json()).keyCount, 1);
+  assert.equal((await (await activeRequest(page, 'GET', origin + '/api/keys')).json()).keyCount, 1);
   await page.keyboard.press('Escape');
   assert.equal(
     (await context.cookies()).some((cookie) => cookie.name === 'stv_setup'),
     false,
   );
-  const disconnected = await (await context.request.get(origin + '/api/account-sync')).json();
+  const disconnected = await (
+    await activeRequest(page, 'GET', origin + '/api/account-sync')
+  ).json();
   assert.equal(disconnected.connected, false, 'PIN initialization must not require an account');
-  const removedImport = await context.request.post(origin + '/api/account/import-list', {
+  const removedImport = await activeRequest(page, 'POST', origin + '/api/account/import-list', {
     data: { cookiesText: 'fixture=removed' },
   });
   assert.equal(removedImport.status(), 404, 'The direct list-import shortcut must be removed');
@@ -206,7 +209,12 @@ try {
     );
   await page.getByRole('button', { name: '连接并同步', exact: true }).click();
   await page.waitForFunction(
-    async () => (await (await fetch('/api/account-sync')).json()).connected,
+    async () =>
+      (
+        await (
+          await fetch('/api/account-sync', { headers: { 'x-stv-client': history.state.stvClient } })
+        ).json()
+      ).connected,
   );
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '退出', exact: true }).click();
@@ -308,7 +316,9 @@ try {
   const migrationCookie = await cookieHeader('stv_setup');
   await page.screenshot({ path: path.join(outputRoot, 'onboarding-migration.png') });
   await finishPin();
-  const retainedAccount = await (await context.request.get(origin + '/api/account-sync')).json();
+  const retainedAccount = await (
+    await activeRequest(page, 'GET', origin + '/api/account-sync')
+  ).json();
   assert.equal(retainedAccount.profile.username, 'Existing account');
   await assertCannotManage(legacyCookie);
   await assertCannotManage(migrationCookie);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SqlDatabase } from '../database/sql.js';
+import { readUnitFootprints } from './unit-footprints.js';
 import type {
   FavoriteRange,
   PersonalTimeline,
@@ -246,34 +247,12 @@ export class PersonalStore {
       key = `${subjectId}:${fromMs}:${toMs}:${buckets}:${contentVersion}:${revision}`;
     const hit = this.coverageCache.get(key);
     if (hit) return hit;
-    const duration = toMs - fromMs;
-    // Aggregate in PostgreSQL before crossing the worker boundary: at most one row per pixel bucket.
-    const rows = await this.db
-      .prepare(
-        `SELECT CAST(FLOOR(GREATEST(0,((u.start-?)*?)/(1.0*?))) AS BIGINT) bucket,
-      MAX(u."end") "end" FROM recording_units u JOIN effective_unit_favorites f ON f.unit=u.id
-      WHERE u.subject=? AND u.start>? AND u.start<? AND u."end">? AND u.deleted=0 GROUP BY bucket ORDER BY bucket`,
-      )
-      .all<{
-        bucket: number;
-        end: number;
-      }>(fromMs, buckets, duration, subjectId, Math.max(-1, fromMs - 86460000), toMs, fromMs);
-    const targets = new Uint8Array(buckets);
-    for (const row of rows) {
-      const last = Math.min(buckets - 1, Math.ceil(((row.end - fromMs) * buckets) / duration) - 1);
-      for (let i = row.bucket; i <= last; i++) targets[i] = 1;
-    }
-    const spans: MediaTimeRange[] = [];
-    for (let i = 0; i < buckets; i++)
-      if (targets[i]) {
-        const from = fromMs + (i * duration) / buckets,
-          to = fromMs + ((i + 1) * duration) / buckets,
-          last = spans.at(-1);
-        if (last?.toMs === from) {
-          last.toMs = to;
-        } else spans.push({ fromMs: from, toMs: to });
-      }
-
+    const footprints = await readUnitFootprints(
+      this.db,
+      [{ subject: subjectId, fromMs, toMs, budget: buckets }],
+      'favorites',
+    );
+    const spans = footprints.get(subjectId)?.[0]?.spans ?? [];
     if (this.coverageCache.size >= 64)
       this.coverageCache.delete(this.coverageCache.keys().next().value!);
     this.coverageCache.set(key, spans);

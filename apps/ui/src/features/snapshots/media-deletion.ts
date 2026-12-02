@@ -2,6 +2,7 @@ import type { MediaDeletePlan, MediaTimeRange, MediaDeletionJob } from '@st-vaul
 export interface MediaDeletionEvent {
   commandId?: string;
   optimisticRanges?: MediaTimeRange[];
+  optimisticUnitIds?: string[];
   knownEmpty?: boolean;
   failed?: boolean;
   subjectId: string;

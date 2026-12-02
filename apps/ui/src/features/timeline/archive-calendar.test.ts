@@ -36,15 +36,15 @@ it('preserves visible time across a 23-hour empty date in the deployment time zo
   });
 });
 
-it('joins dates across a long gap while keeping a half-day step and span', () => {
+it('joins dates across a long gap while moving one whole day', () => {
   setTimeZone('UTC');
   const right = from + 401 * DAY_MS;
   const calendar = new ArchiveCalendar([{ fromMs: from + DAY_MS, toMs: right }]);
   const window = { fromMs: from, toMs: from + DAY_MS };
   const joined = { fromMs: from, toMs: right + DAY_MS };
-  const next = moveWindow(window, 2, from, right, DAY_MS, calendar);
+  const next = moveWindow(window, 1, from, right, DAY_MS, calendar);
   expect(next).toEqual({ fromMs: right, toMs: right + DAY_MS });
-  expect(moveWindow(next, -2, from, right, DAY_MS, calendar)).toEqual(window);
+  expect(moveWindow(next, -1, from, right, DAY_MS, calendar)).toEqual(window);
   expect(calendarWindow(from, 2 * DAY_MS, from, right, calendar)).toEqual(joined);
   expect(resizeCalendarWindow(window, 'to', 1, from, right, calendar)).toEqual(joined);
   const scale = calendar.scale(joined.fromMs, joined.toMs);

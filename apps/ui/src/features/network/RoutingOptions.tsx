@@ -90,8 +90,9 @@ export function RoutingOptions({
   disabled?: boolean;
 }): JSX.Element {
   const [status, setStatus] = useState<NetworkRoutesStatus | null>(null);
-  const [busy, setBusy] = useState(false),
+  const [pending, setPending] = useState<string | null>(null),
     [error, setError] = useState('');
+  const busy = pending !== null;
   const revision = useRef(0),
     lock = useRef(false);
   const lifetime = useRef<AbortController>();
@@ -112,7 +113,7 @@ export function RoutingOptions({
           setError('');
         }
       } catch (cause) {
-        if (!signal.aborted) setError(messageFor(cause));
+        if (version === revision.current && !signal.aborted) setError(messageFor(cause));
         return syncReadFailure(cause, signal);
       }
     },
@@ -153,11 +154,12 @@ export function RoutingOptions({
         })),
   );
   const probeProgress = progress ?? { completed: 0, total: items.length };
-  const probeLabel = probing ? routeProbeLabel(probeProgress) : tr('重新测速');
+  const probeBusy = pending === 'probe' || probing;
+  const probeLabel = probeBusy ? routeProbeLabel(probeProgress) : tr('重新测速');
   async function mutate(value: string): Promise<void> {
     if (lock.current) return;
     lock.current = true;
-    setBusy(true);
+    setPending(value);
     setError('');
     revision.current++;
     const signal = lifetime.current?.signal;
@@ -181,8 +183,10 @@ export function RoutingOptions({
     } catch (cause) {
       if (!signal?.aborted) setError(messageFor(cause));
     } finally {
+      // Reads started while the write was in flight can still contain the old preference.
+      revision.current++;
       lock.current = false;
-      if (!signal?.aborted) setBusy(false);
+      if (!signal?.aborted) setPending(null);
     }
   }
   return (
@@ -198,11 +202,13 @@ export function RoutingOptions({
           className="secondary panel-button-compact routing-probe"
           title={probeLabel}
           aria-label={probeLabel}
-          aria-busy={probing}
+          aria-busy={probeBusy}
           disabled={disabled || !status || busy || probing}
           onClick={() => void mutate('probe')}
         >
-          {probing ? routeProbeLabel(probeProgress, true) : tr('重新测速', { context: 'compact' })}
+          {probeBusy
+            ? routeProbeLabel(probeProgress, true)
+            : tr('重新测速', { context: 'compact' })}
         </button>
       </div>
       <div
@@ -215,7 +221,7 @@ export function RoutingOptions({
             type="button"
             key={item.key}
             className="panel-row routing-item"
-            aria-busy={item.testing}
+            aria-busy={pending === item.key || item.testing}
             disabled={disabled || busy || !routeSelectable(item)}
             aria-pressed={marked === item.key}
             title={
@@ -240,7 +246,7 @@ export function RoutingOptions({
                     tr('绿色：下载速度≥视频码率2倍；黄色：≥1倍；红色：不足1倍；测速失败不可选。'))
               }
             >
-              {routeMeasurement(item)}
+              {pending === item.key ? tr('保存中…') : routeMeasurement(item)}
             </span>
           </button>
         ))}

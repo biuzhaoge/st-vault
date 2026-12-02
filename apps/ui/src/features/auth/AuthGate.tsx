@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { SessionInfo } from '@st-vault/api-schema';
 import { tr } from '../../shared/lib/i18n';
 import { ApiError, request } from '../../shared/lib/api';
+import type { SessionEndReason } from '../../shared/lib/workspace-client';
 import { messageFor } from '../../shared/lib/errors';
 import { LanguageSwitch } from '../../shared/ui/LanguageSwitch';
 import { BrandName } from '../../shared/ui/BrandName';
@@ -122,9 +123,11 @@ export function AuthCompletion({
 export function AuthGate({
   session,
   onDone,
+  ended,
 }: {
   session: SessionInfo;
   onDone: (session: SessionInfo) => void;
+  ended?: SessionEndReason | null;
 }): JSX.Element {
   const [localSession, setLocalSession] = useState(session),
     [password, setPassword] = useState(''),
@@ -193,8 +196,13 @@ export function AuthGate({
         attempted.current = false;
         setError(tr('登录会话已失效，请重新输入 PIN 解锁。'));
       }
-    } catch {
-      if (mounted.current)
+    } catch (cause) {
+      if (!mounted.current) return;
+      if (cause instanceof ApiError && cause.status === 401) {
+        setCommitted(null);
+        attempted.current = false;
+        setError(tr('登录会话已失效，请重新输入 PIN 解锁。'));
+      } else
         setError(
           kind === 'setup'
             ? tr('PIN 已保存，但暂时无法读取登录状态。请重试进入。')
@@ -271,11 +279,13 @@ export function AuthGate({
   const title =
     committed === 'setup'
       ? tr('初始化完成')
-      : !initializing
-        ? tr('PIN 解锁')
-        : !authorized && migration
-          ? tr('验证原密码')
-          : tr('初始化 ST-Vault');
+      : ended && !initializing
+        ? tr('此标签页已下线')
+        : !initializing
+          ? tr('PIN 解锁')
+          : !authorized && migration
+            ? tr('验证原密码')
+            : tr('初始化 ST-Vault');
   return (
     <main className="auth-wrap">
       <section
@@ -291,6 +301,13 @@ export function AuthGate({
           </div>
           <h1 id="auth-title">{title}</h1>
         </header>
+        {ended && !initializing && !committed && (
+          <p className="auth-description" role="status">
+            {ended === 'replaced'
+              ? tr('工作台已在其他标签页或设备打开。输入 PIN 可在此重新打开。')
+              : tr('登录会话已失效，请重新输入 PIN 解锁。')}
+          </p>
+        )}
         {!committed && error && <PanelFeedback kind="error">{error}</PanelFeedback>}
         {committed ? (
           <AuthCompletion busy={busy} error={error} onRetry={() => void retryEntry()} />

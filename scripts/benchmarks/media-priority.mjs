@@ -22,13 +22,15 @@ const profile = process.argv[2] ?? 'overview';
 assert(['baseline', 'overview'].includes(profile));
 const viewers = Number(process.argv[3] ?? 1);
 assert([1, 2].includes(viewers));
+const channels = Number(process.argv[4] ?? 6);
+assert(Number.isInteger(channels) && channels >= 1 && channels <= 128);
+const publicationMs = Number(process.argv[5] ?? 600);
+assert([600, 2000].includes(publicationMs));
 const policy = getExecutionPolicy();
-const channels = 6,
-  fragments = 62,
-  publicationMs = 600,
+const fragments = 62,
   day = 86400000;
 const base = Math.floor(Date.now() / day) * day - 9 * day;
-const subjects = Array.from({ length: 12 }, (_, i) => ({
+const subjects = Array.from({ length: Math.max(12, channels) }, (_, i) => ({
   id: 'stripchat:' + (i + 1),
   providerId: i + 1,
   handle: 'synthetic-' + (i + 1),
@@ -51,12 +53,12 @@ const queue = new Map(),
   captureTimes = [];
 const originalInfo = console.info;
 const samples = {
-  halfDay: [],
-  halfDayFirstRow: [],
   oneDay: [],
+  oneDayFirstRow: [],
+  threeDays: [],
   sevenDays: [],
   sevenDaysFirstRow: [],
-  halfDayPan: [],
+  oneDayPan: [],
   scrollToNewRows: [],
   returnToRows: [],
   requests: 0,
@@ -113,7 +115,8 @@ try {
       : undefined;
   const mediaBusy = () => pressure?.busy() ?? false;
   archive = await openArchive({ root, ...policy.archive, mediaPressure: pressure });
-  await archive.upsertSubjects(subjects);
+  const directorySubjects = subjects.slice(0, 12);
+  await archive.upsertSubjects(directorySubjects);
   const { id } = JSON.parse(await readFile(path.join(root, 'media', 'library.json'), 'utf8'));
   const schema = databaseSchema(path.join(root, 'indexes', id));
   await client.query(
@@ -136,6 +139,8 @@ try {
     ],
   );
   await client.query('ANALYZE coverage_minutes; ANALYZE status_intervals');
+  if (subjects.length > directorySubjects.length)
+    await archive.upsertSubjects(subjects.slice(directorySubjects.length));
   previews = createPreviews({
     archive,
     ...policy.previews,
@@ -256,7 +261,7 @@ try {
   clockStart = performance.now();
   await Promise.all(
     Array.from({ length: viewers }, async (_, index) => {
-      const ids = subjects.map((s) => s.id);
+      const ids = directorySubjects.map((s) => s.id);
       if (index) ids.reverse();
       for (let i = 0; i < 24; i++) {
         await delay(Math.max(0, clockStart + index * 260 + i * 1500 - performance.now()));
@@ -266,7 +271,11 @@ try {
   );
   await Promise.race([
     captureDone,
-    until(() => counts.every((n) => n === fragments), 'last fragment', 60000),
+    until(
+      () => counts.every((n) => n === fragments),
+      'last fragment',
+      Math.max(0, clockStart + (fragments - 1) * publicationMs - performance.now()) + 60000,
+    ),
   ]);
   assert.deepEqual(counts, Array(channels).fill(fragments));
   const expected = (
@@ -301,6 +310,7 @@ try {
       viewers,
       channels,
       fragments,
+      publicationMs,
       commits: counts.reduce((a, b) => a + b, 0),
       recordingCommitMs: stats(captureTimes),
       screenshots: expected.length,

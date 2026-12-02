@@ -1,10 +1,12 @@
 import { slice, join } from './directory-row';
 import {
-  DIRECTORY_BLOCK_MS as halfDay,
+  DIRECTORY_BLOCK_MS as day,
   type MediaTimeRange,
   type DirectoryStepMs,
 } from '@st-vault/api-schema';
-import { protectionRanges, subtractRanges } from '../../shared/lib/deletion-projection';
+import { protectionRanges } from '../../shared/lib/deletion-projection';
+import { mergeTimeRanges as merge, subtractRanges } from '../../shared/lib/time-ranges';
+import { retainVisibility } from './unit-visibility';
 import type { WorkbenchResponse } from './track-data';
 import type { readWorkbench } from './workbench-read';
 
@@ -22,17 +24,8 @@ function layout(fromMs: number, toMs: number, buckets: number, stepMs?: Director
   // DST and folded dates retain one logical block. Local refreshes still use the same resolution.
   return {
     width,
-    blockSize: span % halfDay || span > 14 * halfDay || span / buckets !== width ? span : halfDay,
+    blockSize: span % day || span > 7 * day || span / buckets !== width ? span : day,
   };
-}
-function merge(spans: MediaTimeRange[]): MediaTimeRange[] {
-  const out: MediaTimeRange[] = [];
-  for (const { fromMs, toMs } of spans.sort((a, b) => a.fromMs - b.fromMs)) {
-    const last = out.at(-1);
-    if (last && last.toMs >= fromMs) last.toMs = Math.max(last.toMs, toMs);
-    else out.push({ fromMs, toMs });
-  }
-  return out;
 }
 
 /** One bounded cache per mounted directory. The server returns a whole batch for adjacent misses. */
@@ -91,7 +84,7 @@ export class DirectoryBlocks {
   ): Promise<WorkbenchResponse> {
     const { width, blockSize } = layout(fromMs, toMs, buckets, stepMs);
     const span = toMs - fromMs;
-    if (![900000, 3600000, 7200000].includes(width))
+    if (![900000, 1800000, 3600000].includes(width))
       return this.fetch(ids, fromMs, toMs, buckets, signal, true, stepMs);
     const plans = new Map<string, Block[]>();
     const indivisible = new Map<Block, Row>();
@@ -157,7 +150,7 @@ export class DirectoryBlocks {
         const fits = ({ fromMs, toMs }: MediaTimeRange) =>
           fromMs >= run.from &&
           toMs <= run.to &&
-          toMs <= run.from + (Math.floor((fromMs - run.from) / halfDay) + 1) * halfDay;
+          toMs <= run.from + (Math.floor((fromMs - run.from) / day) + 1) * day;
         const reusable =
           row.coverage.fromMs === run.from &&
           row.coverage.toMs === run.to &&
@@ -177,7 +170,10 @@ export class DirectoryBlocks {
             const parts = subtractRanges([block], fresh).map((range) => slice(block.row!, range));
             parts.push(...fresh.map((range) => slice(update, range)));
             parts.sort((a, b) => a.coverage.fromMs - b.coverage.fromMs);
-            block.row = join(parts, block.fromMs, block.toMs);
+            block.row = retainVisibility(
+              join(parts, block.fromMs, block.toMs),
+              update.coverage.visibleUnitRanges,
+            );
             block.dirty = merge([
               ...subtractRanges(block.dirty ?? [], [{ fromMs, toMs }]),
               ...refresh,

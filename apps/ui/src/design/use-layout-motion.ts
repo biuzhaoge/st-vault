@@ -6,10 +6,11 @@ export function useLayoutMotion(
   revision: unknown,
   selector?: string,
   capture?: unknown,
+  mode?: 'layout' | 'fade',
 ): void {
   const motion = useRef<LayoutMotion | null>(null);
   const previous = useRef<{ value: unknown } | null>(null);
-  motion.current ??= new LayoutMotion();
+  motion.current ??= new LayoutMotion(mode);
   useLayoutEffect(() => {
     if (!root) {
       motion.current!.clear();

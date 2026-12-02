@@ -1,5 +1,11 @@
 ARG NODE_IMAGE=node:24.22.3-bookworm-slim
 FROM ${NODE_IMAGE} AS node-runtime
+
+FROM node-runtime AS docs-check
+WORKDIR /work
+COPY . .
+RUN --network=none npm run check:docs
+
 FROM node-runtime AS build
 WORKDIR /work
 COPY package.json package-lock.json ./

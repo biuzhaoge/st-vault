@@ -9,7 +9,7 @@ export interface CoverageBand {
 }
 
 /** Cut at ordered span boundaries without changing the original coverage indexes. */
-function partitionCoverage(
+export function partitionCoverage(
   bands: CoverageBand[],
   spans: MediaTimeRange[],
 ): [inside: CoverageBand[], outside: CoverageBand[]] {
@@ -66,16 +66,40 @@ export function coverageTones(
   seen: MediaTimeRange[],
   unread?: MediaTimeRange[],
   favorites?: MediaTimeRange[],
+  pending: MediaTimeRange[] = [],
 ) {
   const [liked, ordinary] = favorites?.length ? partitionCoverage(bands, favorites) : [[], bands];
+  const waiting: CoverageBand[] = [];
   return [
-    ...splitSeenCoverage(ordinary, seen, unread).map(({ seen, bands }) => ({
-      tone: seen ? ('seen' as const) : ('unread' as const),
-      bands,
-    })),
+    ...splitSeenCoverage(ordinary, seen, unread).map(({ seen, bands }) => {
+      const [unverified, confirmed] = pending.length
+        ? partitionCoverage(bands, pending)
+        : [[], bands];
+      waiting.push(...unverified);
+      return { tone: seen ? ('seen' as const) : ('unread' as const), bands: confirmed };
+    }),
+    ...(waiting.length
+      ? [{ tone: 'pending' as const, bands: waiting.sort((a, b) => a.fromMs - b.fromMs) }]
+      : []),
     // Draw last so a favorite keeps its color when the minimum one-pixel markers touch.
     { tone: 'favorite' as const, bands: liked },
   ];
+}
+
+/** A footprint without density yet is evidence of presence only. One neutral surface
+ * keeps cold or recently added units visible without assigning a duration or favorite state. */
+export function missingUnitBands(
+  ranges: MediaTimeRange[],
+  coverage: CoverageBand[],
+): CoverageBand[] {
+  const result: CoverageBand[] = [];
+  let i = 0;
+  for (const range of ranges) {
+    while (i < coverage.length && coverage[i].toMs <= range.fromMs) i++;
+    if (i === coverage.length || coverage[i].fromMs >= range.toMs)
+      result.push({ ...range, key: range.fromMs, level: 1, coveredMs: 0 });
+  }
+  return result;
 }
 
 /** Coalesce visually adjacent surfaces; precise gaps remain in the original buckets. */

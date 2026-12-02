@@ -8,6 +8,7 @@ import type { CommitInput } from '../ports.js';
 import { ProviderError } from '../provider/http.js';
 import { StatusEvidence } from '../provider/status-evidence.js';
 import { createSupervisor } from '../capture/supervisor.js';
+import { deriveExecutionPolicy } from '../runtime/execution-policy.js';
 import type { ArchivePort } from '../ports.js';
 
 const subject: Subject = {
@@ -449,6 +450,81 @@ describe('shared live ingress', () => {
     } finally {
       lease?.release();
       await supervisor.close();
+    }
+  });
+  it('serves 48 distinct live rooms on four cores while recording every room through viewer takeover', async () => {
+    const policy = deriveExecutionPolicy({ cpuCount: 4, memoryBytes: 2 * 1024 ** 3 });
+    const rows: Subject[] = Array.from({ length: 48 }, (_, i) => ({
+      ...subject,
+      id: `stripchat:${i + 1}`,
+      providerId: i + 1,
+      providerStatus: 'UNKNOWN',
+      observedAtMs: null,
+    }));
+    const committed = new Map<string, string[]>();
+    const archive = {
+      listSubjects: async () => rows,
+      getSubject: async (id: string) => rows.find((row) => row.id === id) ?? null,
+      commit: async (input: CommitInput) => {
+        const sequences = committed.get(input.subjectId) ?? [];
+        sequences.push(input.sourceSequence);
+        committed.set(input.subjectId, sequences);
+        return {} as Segment;
+      },
+    } as unknown as ArchivePort;
+    const provider = { status: async () => 'PUBLIC' as const };
+    const evidence = new StatusEvidence({
+      ...policy.status,
+      provider,
+      persist: async (id, status, at) => {
+        const row = rows.find((room) => room.id === id)!;
+        row.providerStatus = status;
+        row.observedAtMs = at;
+      },
+    });
+    evidenceServices.push(evidence);
+    const f = fixture({ provider, evidence });
+    const live = createLiveProxy({ ...policy.live, archive, provider, ingress: f.hub });
+    const supervisor = createSupervisor({
+      archive,
+      evidence,
+      statusConcurrency: policy.status.publicConcurrency,
+      autoStart: false,
+      provider: { ...provider, importList: async () => [], capture: f.hub.capture },
+    });
+    try {
+      const viewers = await Promise.all(rows.map((row) => live.create('wall', row.id)));
+      expect(new Set(viewers.map((viewer) => viewer.sessionId)).size).toBe(rows.length);
+      await supervisor.reconcile();
+      await vi.waitFor(() => {
+        expect(
+          Object.values(supervisor.states()).filter((state) => state === 'CAPTURING'),
+        ).toHaveLength(rows.length);
+      });
+      const sizes = await Promise.all(
+        viewers.map(async ({ sessionId }) => {
+          const manifest = await live.manifest('wall', sessionId);
+          const token = /\n\/api\/live\/[^/]+\/media\/([\w-]+)\.mp4\n/.exec(manifest)![1];
+          let size = 0;
+          await live.media('wall', sessionId, token, async (bytes) => {
+            size = bytes.length;
+          });
+          return size;
+        }),
+      );
+      expect(sizes).toEqual(rows.map(() => 64));
+      expect(f.hub.stats().subjects).toBe(rows.length);
+      await live.destroyOwner('wall');
+      await expect(live.manifest('wall', viewers[0].sessionId)).rejects.toMatchObject({
+        code: 'live_not_found',
+      });
+      f.advance();
+      await vi.waitFor(() => {
+        for (const row of rows) expect(committed.get(row.id)).toEqual(['1', '2']);
+      });
+    } finally {
+      await supervisor.close();
+      await live.close();
     }
   });
   it('waits for memory admission across many recordings instead of restarting them', async () => {

@@ -1,3 +1,4 @@
+import { usePageVisible } from '../../shared/lib/page-visibility';
 import { tr } from '../../shared/lib/i18n';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { coverImages, liveCoverRefreshMs, type ImagePriority } from '../../shared/lib/image-loader';
@@ -18,6 +19,7 @@ export function CoverImage({
   children?: ReactNode;
   variant?: 'cover' | 'avatar';
 }): JSX.Element {
+  const visiblePage = usePageVisible();
   const src = `/api/subjects/${encodeURIComponent(id)}/${variant}.jpg`;
   const [image, setImage] = useState(() => ({ src, blob: coverImages.peek(src) }));
   const current = useRef(image);
@@ -35,9 +37,10 @@ export function CoverImage({
     cover.current.src = url;
     return () => URL.revokeObjectURL(url);
   }, [src, blob]);
-  // Overscan reads the local thumbnail once. Entering the viewport promotes it.
+  // Overscan may reuse decoded browser bytes without opening another HTTP request.
   const visibleRevision = priority === 'prefetch' ? 0 : revision;
   useEffect(() => {
+    if (!visiblePage || priority === 'prefetch') return;
     const controller = new AbortController();
     const transition = previous.current.src === src && previous.current.status !== status;
     previous.current = { src, status };
@@ -67,7 +70,7 @@ export function CoverImage({
       } catch (error) {
         if (controller.signal.aborted) return;
         if (decoding) coverImages.invalidate(src, decoding);
-        if (variant === 'cover' && priority !== 'prefetch' && attempt < 2)
+        if (variant === 'cover' && attempt < 2)
           retry = window.setTimeout(
             () => {
               void load(attempt + 1);
@@ -77,8 +80,7 @@ export function CoverImage({
         else {
           setMessage(tr(variant === 'avatar' ? '头像暂不可用' : '封面暂不可用'));
           setLoading(false);
-          if (variant === 'cover' && priority !== 'prefetch')
-            console.warn('Cover image unavailable', error);
+          if (variant === 'cover') console.warn('Cover image unavailable', error);
         }
       } finally {
         if (candidate) {
@@ -87,13 +89,12 @@ export function CoverImage({
         }
       }
     };
-    // Overscan starts immediately at low priority; admission reserves slots for visible covers.
     void load();
     return () => {
       controller.abort();
       window.clearTimeout(retry);
     };
-  }, [src, visibleRevision, status, priority, variant]);
+  }, [visiblePage, src, visibleRevision, status, priority, variant]);
   return (
     <span
       className={`track-cover-wrap${variant === 'avatar' ? ' subject-avatar' : ''}${loading && !blob ? ' is-loading' : ''}`}

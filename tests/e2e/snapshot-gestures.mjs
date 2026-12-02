@@ -345,6 +345,18 @@ try {
 
   await startDrag(2, 4);
   assert.deepEqual(await selectedIds(), all.slice(2, 5));
+  for (const [index, action] of [
+    [2, 'add'],
+    [4, 'remove'],
+  ]) {
+    assert.equal(await cards.nth(index).getAttribute('data-favorite-preview'), action);
+    assert.ok(
+      await cards
+        .nth(index)
+        .evaluate((button) => getComputedStyle(button, '::after').content !== 'none'),
+      'The preview shows which way each favorite will change',
+    );
+  }
   await actions();
   assert.equal(await page.locator('.snapshot-total').textContent(), '已选 3 项');
   assert.equal(writes.length, 1, 'Dragging only previews the range until release');
@@ -542,6 +554,11 @@ try {
   const doubleCard = cards.nth(28);
   await doubleCard.press('Shift+Space');
   await actions('清除选择');
+  assert.ok(await page.locator('.snapshot-key-hint').isVisible());
+  assert.equal(
+    await doubleCard.getAttribute('aria-describedby'),
+    await page.locator('.snapshot-key-hint').getAttribute('id'),
+  );
   const finger = { ...(await midpoint(doubleCard)), id: 1 };
   assert.equal(
     await page.evaluate(

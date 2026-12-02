@@ -47,6 +47,51 @@ it('animates data removal inside the viewport while skipping scroll eviction', (
   expect(exitWithinViewport(15, 10, 20)).toBe(true);
   expect(exitWithinViewport(15)).toBe(true);
 });
+it('fades timeline bands at their final width when refreshed or added', () => {
+  let width = 30;
+  const rect = () => ({ left: 0, top: 0, width, height: 10, bottom: 10, right: width });
+  const band = (motionKey: string) => ({
+    dataset: { motionKey },
+    closest: () => null,
+    getBoundingClientRect: rect,
+    animate: vi.fn(() => ({ cancel: vi.fn(), playState: 'finished' })),
+  });
+  const status = band('status'),
+    coverage = band('coverage');
+  const nodes = [status];
+  const root = {
+    animate: vi.fn(),
+    getBoundingClientRect: rect,
+    querySelectorAll: () => nodes,
+    classList: { contains: () => false },
+    scrollLeft: 0,
+    scrollTop: 0,
+    dataset: {},
+  } as unknown as HTMLElement;
+  vi.stubGlobal('window', { innerHeight: 900, innerWidth: 1400 });
+  vi.stubGlobal('document', { timeline: { currentTime: 0 } });
+  vi.stubGlobal('getComputedStyle', () => ({ opacity: '1' }));
+  try {
+    const motion = new LayoutMotion('fade');
+    motion.update(root, 'scope');
+    width = 90;
+    nodes.push(coverage);
+    motion.update(root, 'scope');
+    expect(status.animate).toHaveBeenCalledWith(
+      [{ opacity: 0.65 }, { opacity: 1 }],
+      expect.anything(),
+    );
+    expect(coverage.animate).toHaveBeenCalledWith(
+      [{ opacity: 0 }, { opacity: 1 }],
+      expect.anything(),
+    );
+    motion.update(root, 'scope');
+    expect(status.animate).toHaveBeenCalledTimes(1);
+    expect(coverage.animate).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 it('captures every interrupted animation before cancellation and measures after all cancellations', () => {
   const events: string[] = [];
   let left = 0;

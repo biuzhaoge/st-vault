@@ -1,7 +1,6 @@
 import { notifySubjectChange } from '../../shared/lib/sync';
 import { tr } from '../../shared/lib/i18n';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../../design/Icon';
 import type { MediaDeletionEvent } from './media-deletion';
 import type {
@@ -85,6 +84,7 @@ export function SnapshotGrid({
   const atMs = usePlaybackClock(playbackClock, requestedAtMs);
   const { unitId: playingUnitId } = usePlaybackPosition(playbackClock);
   const section = useRef<HTMLElement>(null);
+  const keyHintId = useId();
   const grid = useRef<HTMLDivElement>(null);
   const [gestureMotion] = useState(() => new SnapshotGestureMotion(grid));
   const commandsRef = useRef<SnapshotCommands | null>(null);
@@ -150,9 +150,6 @@ export function SnapshotGrid({
   const [deletion, setDeletion] = useState<{
     scope: string;
     target: MediaDeletionTarget;
-    ranges: MediaTimeRange[];
-    protectedIds: string[];
-    protectedRanges: MediaTimeRange[];
   } | null>(null);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
@@ -257,7 +254,7 @@ export function SnapshotGrid({
   });
   useEffect(() => () => pageMotion.current!.clear(), []);
   const changed = (window?: { fromMs: number; toMs: number }) => {
-    if (subject) notifySubjectChange(subject.id, ['personal', 'timeline', 'subjects'], window);
+    if (subject) notifySubjectChange(subject.id, ['personal'], window);
   };
   const priorWindow = useRef({ id: subject?.id, range });
   useEffect(() => {
@@ -279,47 +276,53 @@ export function SnapshotGrid({
     setDeletion({
       scope,
       target: { kind: 'range', ...displayRange, mode: 'unliked' },
-      // Optimistically remove only known non-favorites. Unseen pages stay owned
-      // by the server's frozen selection rather than guessing their protection.
-      ranges: favoritesReady
-        ? items
-            .filter((item) => !isSnapshotLiked(item, markers?.favorites ?? []))
-            .map((item) => ({ fromMs: item.slotFromMs, toMs: item.slotToMs }))
-        : [],
-      protectedIds: markers?.favorites.map((item) => item.id) ?? [],
-      protectedRanges: markers?.favorites.map(({ fromMs, toMs }) => ({ fromMs, toMs })) ?? [],
     });
   }
   async function confirmDeletion(): Promise<void> {
     const draft = deletion;
-    if (draft?.scope !== scope || !subject) return;
+    if (draft?.scope !== scope || !subject || commands.hasFavoriteWrites) return;
+    // Freeze the command window at dialog opening. Read the current page's favorite
+    // evidence at confirmation, so a later page/recording never inherits a guessed identity.
+    const favorites = markers?.favorites ?? [];
+    const known = favoritesReady
+      ? items.filter(
+          (item) =>
+            item.slotFromMs < draft.target.toMs &&
+            item.slotToMs > draft.target.fromMs &&
+            !isSnapshotLiked(item, favorites),
+        )
+      : [];
+    const ranges = known.map((item) => ({ fromMs: item.slotFromMs, toMs: item.slotToMs }));
+    const unitIds = known.map((item) => item.unitId);
+    const complete =
+      !followLive &&
+      !pagePending &&
+      favoritesReady &&
+      shown?.total === items.length &&
+      displayRange.fromMs === draft.target.fromMs &&
+      displayRange.toMs === draft.target.toMs;
     // This request owns an immutable target, not the browser preparation promise.
     const commandId = newCommandId();
     deletionJobs.submit(commandId);
     const result = commands.admitDeletion(subject.id, commandId, draft.target);
-    flushSync(() => {
-      beginDeletionProjection(
-        commandId,
-        subject.id,
-        draft.target,
-        draft.ranges,
-        draft.protectedIds,
-        draft.protectedRanges,
-      );
-      setDeletion(null);
-      setFeedback('');
-    });
+    beginDeletionProjection(
+      commandId,
+      subject.id,
+      draft.target,
+      complete ? [draft.target] : ranges,
+      favorites.map((item) => item.id),
+      favorites.map(({ fromMs, toMs }) => ({ fromMs, toMs })),
+      unitIds,
+    );
+    setDeletion(null);
+    setFeedback('');
     deletedCallback.current({
       commandId,
       subjectId: subject.id,
       plan: { fromMs: draft.target.fromMs, toMs: draft.target.toMs },
-      optimisticRanges: draft.ranges,
-      knownEmpty:
-        !followLive &&
-        !pagePending &&
-        favoritesReady &&
-        shown?.total === items.length &&
-        draft.ranges.length === items.length,
+      optimisticRanges: ranges,
+      optimisticUnitIds: unitIds,
+      knownEmpty: complete && known.length === items.length,
     });
     try {
       const job = await result;
@@ -364,7 +367,7 @@ export function SnapshotGrid({
         failed: true,
       });
     } finally {
-      changed({ fromMs: draft.target.fromMs, toMs: draft.target.toMs });
+      notifySubjectChange(subject.id, ['timeline'], draft.target);
     }
   }
   function favoriteId(subjectId: string, unitId: string): string {
@@ -424,7 +427,7 @@ export function SnapshotGrid({
           return next;
         });
       queueMicrotask(() => {
-        if (!commands.hasFavoriteWrites) changed();
+        if (!commands.hasFavoriteWrites) changed(displayRange);
       });
     }
   }
@@ -489,7 +492,7 @@ export function SnapshotGrid({
     } finally {
       if (!retainPreview)
         setFavoritePreview((old) => (old?.owner === operation.revision ? null : old));
-      changed();
+      changed(displayRange);
       if (commands.current(operation)) {
         commands.release(operation);
         if (mounted.current) setActivity(null);
@@ -498,6 +501,7 @@ export function SnapshotGrid({
   }
   const toolbar = (
     <SnapshotToolbar
+      keyHintId={keyHintId}
       total={followLive ? items.length : (catalog?.total ?? 0)}
       pageIndex={pageIndex}
       pages={pages}
@@ -632,6 +636,8 @@ export function SnapshotGrid({
               to = item.slotToMs;
             const { liked, writing } = favoriteFor(item);
             const selected = selection.selected.has(item.unitId);
+            const preview =
+              selected && favoritesReady && !writing ? (liked ? 'remove' : 'add') : undefined;
             const currentUnit = playing?.kind === 'unit' && playing.item === item;
             return (
               <div
@@ -649,9 +655,11 @@ export function SnapshotGrid({
                   data-unit-index={index}
                   data-liked={liked}
                   data-favorite-ready={favoritesReady && !pagePending && !activity}
+                  data-favorite-preview={preview}
                   aria-pressed={selected}
                   aria-busy={writing || undefined}
                   aria-keyshortcuts="F Shift+Space Enter Escape"
+                  aria-describedby={keyHintId}
                   data-at={item.atMs}
                   data-key={snapshotKey(item)}
                   aria-current={currentUnit ? 'time' : undefined}
@@ -661,7 +669,11 @@ export function SnapshotGrid({
                     selection.selectionActive ? '选择 {{v0}}{{v1}}' : '播放 {{v0}}{{v1}}',
                     {
                       v0: formatDateTime(item.atMs),
-                      v1: liked ? tr(' · 有喜欢标记') : '',
+                      v1: preview
+                        ? tr(preview === 'add' ? ' · 将添加喜欢' : ' · 将移除喜欢')
+                        : liked
+                          ? tr(' · 有喜欢标记')
+                          : '',
                     },
                   )}
                 >

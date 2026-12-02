@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { holdPlayerControls } from './support/player-chrome.mjs';
+import { controlInsets } from './support/control-layout.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { startFixture } from './support/fixture.mjs';
@@ -278,6 +279,32 @@ try {
         'Filter labels and counts must fit on the same line',
       );
       checks.push({ language, viewportWidth: width, directory });
+      const accountInsets = await page.locator('.account-tool .tool-trigger').evaluate((button) => {
+        const bounds = button.getBoundingClientRect();
+        const avatar = button.querySelector('.account-trigger-avatar').getBoundingClientRect();
+        const name = button.querySelector('.account-trigger-name').getBoundingClientRect();
+        return [
+          Math.min(name.left, avatar.left) - bounds.left,
+          bounds.right - Math.max(name.right, avatar.right),
+        ];
+      });
+      assert(
+        accountInsets.every((gap) => gap >= 2 && gap <= 10),
+        `Account inset: ${accountInsets}`,
+      );
+      assert(
+        Math.abs(accountInsets[0] - accountInsets[1]) <= 1,
+        'Account contents share the pill center',
+      );
+      for (const button of await page
+        .locator('.header-tools button, .subject-filters button, .monitor-wall-trigger')
+        .all()) {
+        const { start, end, height } = await button.evaluate(controlInsets);
+        assert(
+          Math.abs(start - end) <= 1 && start >= 0 && end <= 12 && height >= 24,
+          `${language} ${width} ${await button.innerText()}: ${start} / ${end}`,
+        );
+      }
       const sizes = await page.evaluate(() =>
         Object.fromEntries(
           [
@@ -298,9 +325,12 @@ try {
       );
       for (const [selector, size] of Object.entries(sizes)) {
         const key = `${width}:${selector}`;
-        const axes = ['.snapshot-pages', '.snapshot-actions button'].includes(selector)
-          ? ['height']
-          : ['width', 'height'];
+        // Media and time tracks stay in place. Pills fit the translated label.
+        const axes = ['.record-button', '.player-picture', '.track-header-viewport'].includes(
+          selector,
+        )
+          ? ['width', 'height']
+          : ['height'];
         if (language === 'zh-CN') geometry.set(key, size);
         else if (
           size &&
@@ -368,6 +398,17 @@ try {
         assert(chrome.hasIcon, `${name} must use the shared menu title icon`);
         if (menuChrome) assert.deepEqual(chrome, menuChrome, `${name} menu geometry`);
         else menuChrome = chrome;
+        for (const button of await page
+          .locator(
+            '.toolbar-popover[data-state="open"] :is(.panel-actions, .panel-inline-form) > button',
+          )
+          .all()) {
+          const { start, end } = await button.evaluate(controlInsets);
+          assert(
+            Math.abs(start - end) <= 1 && start >= 0 && end <= 12,
+            `${name} / ${await button.innerText()}: ${start} / ${end}`,
+          );
+        }
         if (name === 'settings') {
           const settings = page.locator('.runtime-settings');
           for (const selector of ['.language-setting > span', '.field > span'])
@@ -640,6 +681,11 @@ try {
             '[data-status-row="disk-check"] .panel-badge [role="meter"]',
           );
           assert.equal(await capacity.getAttribute('aria-valuenow'), '30');
+          const meterInsets = await capacity.evaluate(controlInsets);
+          assert(
+            Math.abs(meterInsets.start - meterInsets.end) <= 1,
+            'Disk usage label is centered in its meter',
+          );
           assert.equal(
             await capacity.textContent(),
             language === 'en' ? 'Free 7.0 GiB' : '剩余 7.0 GiB',
@@ -889,12 +935,21 @@ try {
           document.body.append(picture);
           const box = picture.getBoundingClientRect(),
             noticeBox = notice.getBoundingClientRect();
-          const issue =
+          const outOfBounds =
             notice.scrollWidth > notice.clientWidth + 1 ||
             noticeBox.top < box.top - 1 ||
             noticeBox.bottom > box.bottom + 1;
+          notice.classList.remove('playback-status--compact');
+          content.querySelector('p').textContent = copy.retry;
+          const glyph = content.firstElementChild.getBoundingClientRect();
+          const title = content.querySelector('strong').getBoundingClientRect();
+          const group = content.getBoundingClientRect();
+          const aligned =
+            title.left - glyph.right >= 0 &&
+            title.left - glyph.right <= 10 &&
+            Math.abs(group.left - box.left - (box.right - group.right)) <= 1;
           picture.remove();
-          return issue;
+          return outOfBounds || !aligned;
         },
         Object.fromEntries(
           Object.entries({
@@ -909,7 +964,7 @@ try {
           language,
           width,
           panel: 'player-notice',
-          issues: ['compact playback notice escapes its picture'],
+          issues: ['playback notice exceeds the picture or separates its icon from the title'],
         });
     }
     await page.setViewportSize({ width: 1920, height: 900 });
@@ -1071,10 +1126,14 @@ try {
   await page.locator('.language-toggle').click();
   await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
   const afterSwitch = await liveGeometry();
+  for (const index of [0, 1]) {
+    for (const axis of ['x', 'y', 'height'])
+      assert.equal(afterSwitch[index][axis], beforeSwitch[index][axis]);
+  }
   assert.deepEqual(
-    afterSwitch.slice(0, 3),
-    beforeSwitch.slice(0, 3),
-    'Language switching keeps toolbar and directory geometry',
+    afterSwitch[2],
+    beforeSwitch[2],
+    'Language switching keeps the directory aligned',
   );
   assert.equal(
     afterSwitch[3].width,

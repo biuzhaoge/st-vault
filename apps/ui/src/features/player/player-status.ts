@@ -19,7 +19,7 @@ export function liveNotice(progress: LiveProgress): PlaybackNotice | null {
   });
   switch (progress.phase) {
     case 'queued':
-      return loading(tr('等待直播通道'), tr('正在等待服务器分配拉流通道。'));
+      return loading(tr('正在准备直播'), tr('直播会按顺序连接，录制继续运行。'));
     case 'checking':
       return loading(tr('确认公开直播状态'), tr('服务器正在匿名查询主播当前状态。'));
     case 'resolving':
@@ -111,8 +111,8 @@ export function requestNotice(error: unknown, live: boolean): PlaybackNotice {
   if (error instanceof ApiError && error.message === 'live_busy')
     return {
       kind: 'error',
-      title: tr('直播通道暂时已满'),
-      detail: tr('服务器当前播放任务已达到上限，请关闭其他播放后重试。'),
+      title: tr('直播请求繁忙'),
+      detail: tr('服务器正在处理其他播放请求，请稍后重试。'),
       retry: true,
     };
   return {

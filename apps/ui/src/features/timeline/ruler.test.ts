@@ -1,23 +1,18 @@
 import { expect, it } from 'vitest';
 import { rulerTicks, calendarDivisions, rulerDays, rulerLabels } from './ruler';
-it('identifies only visible Shanghai half days, preserving complete days and overscan', () => {
-  const day = Date.UTC(2026, 10, 4, 16),
-    duration = 86400000;
-  expect(rulerDays(day + duration / 2, day + 2.5 * duration).map((value) => value.half)).toEqual([
-    'pm',
-    null,
-    'am',
+it('centers visible Shanghai days and supplies whole-day overscan', () => {
+  const start = Date.UTC(2026, 10, 4, 16),
+    day = 86400000;
+  expect(rulerDays(start, start + 2 * day, day).map((x) => x.position)).toEqual([
+    -0.25, 0.25, 0.75, 1.25,
   ]);
-  expect(rulerDays(day, day + duration / 2)[0].half).toBe('am');
-  expect(rulerDays(day, day + duration, duration).every((value) => value.half === null)).toBe(true);
-  expect(rulerDays(day + duration / 12, day + (duration * 7) / 12)[0].half).toBeNull();
 });
-it('keeps day, half-day and hour divisions independent of sparse text ticks', () => {
+it('keeps day and hour divisions independent of sparse text ticks', () => {
   const day = Date.UTC(2026, 10, 4, 16),
     hour = 3600000;
   const lines = calendarDivisions(day, day + 7 * 24 * hour);
   expect(lines.find((line) => line.atMs === day)?.level).toBe('day');
-  expect(lines.find((line) => line.atMs === day + 12 * hour)?.level).toBe('half-day');
+  expect(lines.find((line) => line.atMs === day + 12 * hour)?.level).toBe('hour');
   expect(lines.find((line) => line.atMs === day + hour)?.level).toBe('hour');
   expect(lines).toHaveLength(169);
 });
@@ -112,18 +107,17 @@ it('omits colliding hour labels while retaining their time coordinates and divis
   expect(dates[0].position).toBe(0.5);
   expect(hours.some((tick) => tick.position === 0.5)).toBe(false);
   expect(hours.find((tick) => tick.atMs === from + 2 * 3600000)?.position).toBe(2 / 24);
-  expect(ticks.find((tick) => tick.position === 0.5)?.level).toBe('half-day');
+  expect(ticks.find((tick) => tick.position === 0.5)?.level).toBe('hour');
 });
 
-it('shortens narrow calendar dates and preserves complete titles including half days', () => {
+it('shortens narrow calendar dates and preserves complete date titles at clipped edges', () => {
   const from = Date.UTC(2025, 10, 4, 16) + 12 * 3600000,
     to = from + 7 * 86400000;
   const dates = rulerLabels(from, to, 686, to + 10 * 86400000, []).dates;
   expect(dates).toHaveLength(8);
-  expect(dates[0]).toMatchObject({ label: '11-05', title: '2025-11-05 下午', halfLabel: '下午' });
+  expect(dates[0]).toMatchObject({ label: '11-05', title: '2025-11-05' });
   expect(dates.at(-1)).toMatchObject({
     label: '11-12',
-    title: '2025-11-12 上午',
-    halfLabel: '上午',
+    title: '2025-11-12',
   });
 });

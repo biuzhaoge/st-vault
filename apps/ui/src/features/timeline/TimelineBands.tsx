@@ -4,7 +4,15 @@ import type { PublicStatus } from '@st-vault/api-schema';
 import { statusBands } from './status-bands';
 import type { TrackData } from './track-data';
 export type { TrackData } from './track-data';
-import { coverageBands, coverageGeometry, coverageSurface, coverageTones } from './coverage-bands';
+import {
+  coverageBands,
+  coverageGeometry,
+  coverageSurface,
+  coverageTones,
+  missingUnitBands,
+  partitionCoverage,
+} from './coverage-bands';
+import { deletionCoverage } from './deletion-coverage';
 import { formatDateTime } from './timeline';
 import { fullCalendar, type TimelineScale } from './archive-calendar';
 import type { ViewWindow } from './range-control';
@@ -12,12 +20,7 @@ import './timeline.css';
 import { memo, useEffect, useId, useMemo, useRef, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLayoutMotion } from '../../design/use-layout-motion';
-import {
-  useDeletionProjections,
-  pendingProjection,
-  projectionRanges,
-  subtractRanges,
-} from '../../shared/lib/deletion-projection';
+import { useDeletionProjections } from '../../shared/lib/deletion-projection';
 const STATUS_NAMES: Record<PublicStatus, string> = {
   PUBLIC: '公开直播',
   PRIVATE: '私密',
@@ -153,41 +156,27 @@ export const TimelineBands = memo(function TimelineBands({
 }): JSX.Element {
   useTranslation();
   const sheenId = useId();
+  const reducedMotion = useReducedMotion();
   const root = useRef<HTMLDivElement>(null);
   const deletions = useDeletionProjections(data?.coverage.subjectId ?? null);
-  const holes = useMemo(
-    () =>
-      deletions
-        .filter((entry) =>
-          pendingProjection(entry, data?.coverage.subjectId, data?.coverage.revision),
-        )
-        .flatMap((entry) => {
-          const ranges = projectionRanges(entry, data?.coverage.protectedSpans);
-          const published = data?.coverage.revisionSpans?.filter(
-            (span) => !pendingProjection(entry, data.coverage.subjectId, span.revision),
-          );
-          return published?.length ? subtractRanges(ranges, published) : ranges;
-        }),
-    [deletions, data],
+  const { holes, pending, survivors } = useMemo(
+    () => deletionCoverage(data?.coverage, deletions, data?.refreshRanges ?? data?.pendingRanges),
+    [deletions, data?.coverage, data?.refreshRanges, data?.pendingRanges],
   );
   const scale = useMemo(
     () => suppliedScale ?? fullCalendar.scale(fromMs, toMs),
     [suppliedScale, fromMs, toMs],
   );
   const position = (at: number): string => `${100 * scale.position(at)}%`;
-  const clips = useMemo(
-    () =>
-      subtractRanges(
-        coverageBands(
-          data?.coverage.buckets ?? [],
-          fromMs - overscanMs,
-          toMs + overscanMs,
-          widthPx > 0 ? scale.duration / widthPx : 0,
-        ),
-        holes,
-      ).map((band) => ({ ...band, key: band.fromMs })),
-    [data?.coverage.buckets, fromMs, toMs, overscanMs, scale.duration, widthPx, holes],
-  );
+  const clips = useMemo(() => {
+    const source = coverageBands(
+      data?.coverage.buckets ?? [],
+      fromMs - overscanMs,
+      toMs + overscanMs,
+      widthPx > 0 ? scale.duration / widthPx : 0,
+    );
+    return holes.length ? partitionCoverage(source, holes)[1] : source;
+  }, [data?.coverage.buckets, fromMs, toMs, overscanMs, scale.duration, widthPx, holes]);
   const now = nowMs,
     bands = data?.bands.flatMap((band) => {
       if (scale.coordinate(Math.min(now, band.toMs)) <= scale.coordinate(band.fromMs)) return [];
@@ -210,12 +199,18 @@ export const TimelineBands = memo(function TimelineBands({
     });
   const surfaces = useMemo(
     () =>
-      coverageTones(
-        clips,
-        data?.coverage.seenSpans ?? [],
-        data?.coverage.unreadSpans,
-        data?.coverage.favoriteSpans,
-      ).map(({ tone, bands }) => ({
+      [
+        ...(survivors.length
+          ? [{ tone: 'unit' as const, bands: missingUnitBands(survivors, clips) }]
+          : []),
+        ...coverageTones(
+          clips,
+          data?.coverage.seenSpans ?? [],
+          data?.coverage.unreadSpans,
+          data?.coverage.favoriteSpans,
+          pending,
+        ),
+      ].map(({ tone, bands }) => ({
         tone,
         surface: coverageSurface(
           bands
@@ -237,6 +232,8 @@ export const TimelineBands = memo(function TimelineBands({
       data?.coverage.seenSpans,
       data?.coverage.unreadSpans,
       data?.coverage.favoriteSpans,
+      pending,
+      survivors,
     ],
   );
   // Geometry owns motion: a new response/revision with identical pixels must not
@@ -265,9 +262,12 @@ export const TimelineBands = memo(function TimelineBands({
     favorites: data?.coverage.favoriteSpans,
   });
   useLayoutMotion(
-    root,
+    reducedMotion ? null : root,
     `${data?.coverage.subjectId ?? ''}:${animateWindow ? 'focus' : `${fromMs}:${toMs}`}:${colorScope}`,
     geometry,
+    undefined,
+    undefined,
+    'fade',
   );
   return (
     <TimelineRails
@@ -307,17 +307,23 @@ export const TimelineBands = memo(function TimelineBands({
             <svg
               key={tone}
               className="track-clip"
-              data-seen={tone === 'favorite' ? undefined : tone === 'seen'}
+              data-seen={tone === 'seen' || tone === 'unread' ? tone === 'seen' : undefined}
+              data-deletion-pending={tone === 'pending' ? true : undefined}
+              data-unit-footprint={tone === 'unit' ? true : undefined}
               data-favorite={tone === 'favorite' ? true : undefined}
               data-motion-key={`coverage:${tone}`}
               viewBox="0 0 1000 100"
               preserveAspectRatio="none"
               role="img"
               aria-label={
-                tr('{{v0}} · 录像 {{v1}} 秒', {
-                  v0: formatDateTime(scale.restore(surface.extent.fromMs)),
-                  v1: Math.round(surface.extent.coveredMs) / 1000,
-                }) + (tone === 'favorite' ? ` · ${tr('喜欢')}` : '')
+                tone === 'pending'
+                  ? tr('正在核对剩余录像')
+                  : tone === 'unit'
+                    ? tr('已有录像，正在更新时间线摘要')
+                    : tr('{{v0}} · 录像 {{v1}} 秒', {
+                        v0: formatDateTime(scale.restore(surface.extent.fromMs)),
+                        v1: Math.round(surface.extent.coveredMs) / 1000,
+                      }) + (tone === 'favorite' ? ` · ${tr('喜欢')}` : '')
               }
               style={coverageGeometry(surface.extent, 0, scale.duration)}
             >

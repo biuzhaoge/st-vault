@@ -107,10 +107,13 @@ try {
         const response = await fetch(
           path,
           body === undefined
-            ? undefined
+            ? { headers: { 'x-stv-client': history.state.stvClient } }
             : {
                 method: 'POST',
-                headers: { 'content-type': 'application/json' },
+                headers: {
+                  'content-type': 'application/json',
+                  'x-stv-client': history.state.stvClient,
+                },
                 body: JSON.stringify(body),
               },
         );

@@ -4,13 +4,13 @@ import {
   clearDeletionProjections,
   pendingProjection,
   projectionDeletesUnit,
-  subtractRanges,
   projectionRanges,
   protectionSubjects,
   adoptDeletionProjection,
   visibleDeletionJobs,
   type DeletionProjection,
 } from './deletion-projection';
+import { subtractRanges } from './time-ranges';
 import type { SnapshotItem } from '@st-vault/api-schema';
 beforeEach(clearDeletionProjections);
 it('uses local favorite ranges immediately and stops demand after server publication', () => {
@@ -48,6 +48,7 @@ const entry: DeletionProjection = {
   target: { kind: 'range', mode: 'unliked', fromMs: 0, toMs: 100 },
   ranges: [{ fromMs: 0, toMs: 100 }],
   protectedIds: ['liked'],
+  knownUnitIds: new Set(['normal']),
 };
 it('keeps an in-flight submission visible across a newer inventory and prefers its receipt', () => {
   const pending: DeletionProjection = { ...entry, pendingAdmission: 'submitting' };
@@ -90,6 +91,16 @@ it('does not hide unseen pages with unknown favorite protection before server ad
       slotFromMs: 20,
       slotToMs: 30,
     } as SnapshotItem),
+  ).toBe(false);
+});
+it('never transfers a known removal to a different unit with overlapping wall time', () => {
+  const local = { ...entry, knownUnitIds: new Set(['known-unliked']) };
+  const overlap = { slotFromMs: 10, slotToMs: 20 };
+  expect(
+    projectionDeletesUnit(local, { ...overlap, unitId: 'known-unliked' } as SnapshotItem),
+  ).toBe(true);
+  expect(
+    projectionDeletesUnit(local, { ...overlap, unitId: 'off-page-favorite' } as SnapshotItem),
   ).toBe(false);
 });
 it('subtracts whole deletion ranges without erasing unrelated coverage', () => {

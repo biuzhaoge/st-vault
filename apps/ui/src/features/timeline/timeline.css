@@ -1,3 +1,7 @@
+.track-table {
+  --glass-track-edge: inset 0 1px #ffffff1f, inset 0 -1px #00000020;
+  --glass-track-reflection: linear-gradient(112deg, #ffffff0b, transparent 32%);
+}
 .status-line,
 .recording-line,
 .track-loading-surface,
@@ -37,6 +41,11 @@
 .track-row .track-lane[data-track-painted='true'] .timeline-content {
   animation: track-data-reveal var(--motion-fast) var(--motion-ease) var(--track-reveal-delay, 0ms)
     backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .track-row .track-lane[data-track-painted='true'] .timeline-content {
+    animation: none;
+  }
 }
 .track-row:has(> .track-lane:focus-visible) > .track-label::after {
   content: '';

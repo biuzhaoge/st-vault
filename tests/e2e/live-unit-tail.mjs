@@ -1,3 +1,4 @@
+import { activeRequest } from './support/active-client.mjs';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { startFixture } from './support/fixture.mjs';
@@ -52,7 +53,9 @@ try {
       .evaluate((node) => Math.floor(Number(node.getAttribute('aria-valuenow'))));
   }
   const minute = Math.floor(at / 60000) * 60000;
-  const response = await page.request.get(
+  const response = await activeRequest(
+    page,
+    'GET',
     new URL(
       `/api/subjects/${encodeURIComponent(fixture.info.subjectId)}/snapshot-pages?at=${fixture.info.archiveStart}&from=${fixture.info.archiveStart}&to=${fixture.info.archiveEnd}`,
       page.url(),

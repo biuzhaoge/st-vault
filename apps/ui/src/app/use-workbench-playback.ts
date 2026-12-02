@@ -24,7 +24,6 @@ import { useReviewWindow } from './use-review-window';
 
 export function useWorkbenchPlayback(
   subjects: Subject[],
-  authenticated: boolean,
   view: Pick<
     ReturnType<typeof useWorkbenchView>,
     'nowMs' | 'dataNowMs' | 'timelineStartMs' | 'revealRange' | 'showAt' | 'rememberCursor'
@@ -60,7 +59,6 @@ export function useWorkbenchPlayback(
   const coordinatorRef = useRef<PlaybackCoordinator<PlayerSource> | null>(null);
   coordinatorRef.current ??= new PlaybackCoordinator(closeSource);
   const coordinator = coordinatorRef.current;
-  const monitorRelease = useRef<Promise<void>>();
   const review = useReviewWindow(
     selectedId,
     selectedIdRef,
@@ -89,7 +87,7 @@ export function useWorkbenchPlayback(
   useSyncRefresh(
     ['playback'],
     async (signal) => {
-      if (!selectedId || monitorRelease.current) return;
+      if (!selectedId) return;
       const version = coordinator.stamp();
       const progress = await request<LiveProgress | null>(
         `/api/subjects/${encodeURIComponent(selectedId)}/live-progress`,
@@ -97,8 +95,7 @@ export function useWorkbenchPlayback(
       );
       if (!signal.aborted && progress && version === coordinator.stamp()) setLiveProgress(progress);
     },
-    authenticated &&
-      liveAdmitted &&
+    liveAdmitted &&
       !!selectedId &&
       (playBusy || source?.kind === 'live') &&
       playbackKind.current === 'live',
@@ -128,15 +125,6 @@ export function useWorkbenchPlayback(
     setTargetMs(null);
     closeReview();
   }, [invalidatePlayback, setTargetMs, closeReview]);
-  function trackMonitorRelease(released: Promise<void>): void {
-    const previous = monitorRelease.current;
-    const pending = previous ? Promise.all([previous, released]).then(() => undefined) : released;
-    monitorRelease.current = pending;
-    const clear = (): void => {
-      if (monitorRelease.current === pending) monitorRelease.current = undefined;
-    };
-    void pending.then(clear, clear);
-  }
   useEffect(
     () => () => {
       coordinator.invalidate();
@@ -255,11 +243,6 @@ export function useWorkbenchPlayback(
     const version = coordinator.stamp();
     if (utc === undefined) setLiveProgress({ phase: 'queued' });
     try {
-      if (utc === undefined && monitorRelease.current) {
-        // Monitor sessions still own live admission slots after the workbench returns.
-        await monitorRelease.current;
-        if (!coordinator.owns('playback', controller)) return;
-      }
       const result =
         utc === undefined
           ? await openLiveSource(
@@ -360,9 +343,12 @@ export function useWorkbenchPlayback(
     const intent = rangeIntent.current;
     const at = recovery?.at ?? playbackClock.snapshot() ?? range.fromMs;
     if (event.optimisticRanges && event.commandId) {
+      const { unitId } = playbackClock.position();
       const suspended =
         playbackKind.current === 'archive' &&
-        event.optimisticRanges.some(({ fromMs, toMs }) => fromMs <= at && at < toMs);
+        (unitId && event.optimisticUnitIds
+          ? event.optimisticUnitIds.includes(unitId)
+          : event.optimisticRanges.some(({ fromMs, toMs }) => fromMs <= at && at < toMs));
       if (event.knownEmpty) closePlayer();
       else if (suspended) player.current?.suspend();
       deletionRecovery.current = {
@@ -483,7 +469,6 @@ export function useWorkbenchPlayback(
     playSnapshot,
     onMediaDeletion,
     closePlayer,
-    trackMonitorRelease,
     position,
     restore,
     cursor,

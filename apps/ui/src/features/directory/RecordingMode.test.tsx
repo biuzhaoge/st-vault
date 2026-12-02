@@ -51,6 +51,7 @@ it.each(['QUEUED', 'RESOLVING'] as const)(
     );
     expect(html).toContain('operation-spinner');
     expect(html).toContain('aria-busy="true"');
+    expect(html).toContain(captureState === 'QUEUED' ? '等待确认公开状态' : '启动中');
     expect(html).not.toContain('is-recording');
   },
 );

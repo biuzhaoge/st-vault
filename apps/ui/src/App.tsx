@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import type { SessionInfo } from '@st-vault/api-schema';
 import { useTranslation } from 'react-i18next';
-import { setTimeZone } from './shared/lib/time';
+import { clientSignal, endClient } from './shared/lib/workspace-client';
+import { clearDeletionProjections } from './shared/lib/deletion-projection';
 import { Icon } from './design/Icon';
 import { AccountTools } from './features/account/AccountTools';
 import { AuthGate } from './features/auth/AuthGate';
@@ -55,112 +57,8 @@ function WorkbenchSurface({
 
 export default function App(): JSX.Element {
   useTranslation();
-  const { session, setSession, sessionError, retrySession, logoutState, revokeSession } =
+  const { session, enter, ended, sessionError, retrySession, logoutState, revokeSession } =
     useSession();
-  const [tool, setTool] = useState<Tool | null>(null);
-  const [monitorOpen, setMonitorOpen] = useState(false);
-  const [monitorReturnRequested, setMonitorReturnRequested] = useState(false);
-  const savedWorkbenchPlayback = useRef<WorkspaceState['playback']>(null);
-  const currentListPosition = useRef<WorkspaceState['list']>(null);
-  const [returnPosition, setReturnPosition] = useState<WorkspaceState['list']>(null);
-  const returnFocus = useRef(false);
-  const [revealSubject, setRevealSubject] = useState<{ id: string; token: number } | null>(null);
-  const workspace = useRef<HTMLDivElement>(null),
-    viewer = useRef<HTMLElement>(null);
-  const [anchor] = useState(() => new RowAnchorStore());
-  const calendar = useWorkbenchView(session);
-  const { storageKey } = calendar;
-  const data = useWorkbenchData(
-    session?.authenticated === true,
-    tool === 'history',
-    handleUnauthorized,
-    (rows) => media.closeMissing(rows),
-    tool === 'status' || tool === 'settings',
-  );
-  const { subjects, system } = data;
-  const media = useWorkbenchPlayback(
-    subjects,
-    session?.authenticated === true,
-    calendar,
-    handleUnauthorized,
-  );
-  const { selected, selection } = media;
-  const counts = useMemo(() => subjectCounts(subjects), [subjects]);
-  const filtered = useMemo(
-    () => visibleSubjects(subjects, calendar.directoryFilters),
-    [subjects, calendar.directoryFilters],
-  );
-  useEffect(() => {
-    if (monitorOpen) return;
-    const saved = calendar.takeSavedPlayback(data.subjectsLoaded);
-    const subject = subjects.find((row) => row.id === saved?.subjectId);
-    if (saved && subject) media.restore(subject, saved);
-  }, [storageKey, calendar.preferencesReady, data.subjectsLoaded, subjects, monitorOpen]);
-  calendar.rememberPlayback(monitorOpen ? savedWorkbenchPlayback.current : media.position);
-  useEffect(() => {
-    if (monitorOpen || !returnFocus.current) return;
-    returnFocus.current = false;
-    workspace.current?.querySelector<HTMLButtonElement>('.monitor-wall-trigger')?.focus();
-  }, [monitorOpen]);
-
-  function openMonitor(): void {
-    const position = media.position;
-    savedWorkbenchPlayback.current =
-      position?.kind === 'archive' && position.atMs === null ? null : position;
-    setReturnPosition(currentListPosition.current);
-    setTool(null);
-    media.closePlayer();
-    setMonitorOpen(true);
-  }
-  function closeMonitor(released: Promise<void>): void {
-    media.trackMonitorRelease(released);
-    const saved = savedWorkbenchPlayback.current;
-    savedWorkbenchPlayback.current = null;
-    returnFocus.current = true;
-    setTool(null);
-    setMonitorReturnRequested(false);
-    setMonitorOpen(false);
-    const subject = subjects.find(({ id }) => id === saved?.subjectId);
-    if (saved && subject) media.restore(subject, saved);
-  }
-
-  function handleUnauthorized(): void {
-    coverImages.clear();
-    snapshotImages.clear();
-    calendar.clear();
-    data.clearSubjects();
-    media.closePlayer();
-    savedWorkbenchPlayback.current = null;
-    currentListPosition.current = null;
-    returnFocus.current = false;
-    setMonitorReturnRequested(false);
-    setMonitorOpen(false);
-    setReturnPosition(null);
-    setSession({ authenticated: false, setupRequired: false });
-  }
-  useEffect(() => {
-    const cleared = (event: StorageEvent): void => {
-      if (storageKey && event.key === storageKey && event.newValue === null) handleUnauthorized();
-    };
-    window.addEventListener('storage', cleared);
-    return () => window.removeEventListener('storage', cleared);
-  }, [storageKey, session, media.closePlayer]);
-  async function logout(): Promise<void> {
-    setRevealSubject(null);
-    handleUnauthorized();
-    await revokeSession();
-  }
-  const health =
-    system || data.systemError
-      ? systemHealthStatus({
-          diskError: system?.disk.error,
-          lowSpace: system?.disk.lowSpace ?? false,
-          maintenanceError: system?.maintenanceError,
-          archiveError: system?.archiveHealth ? system.archiveHealth.error : 'archive_checking',
-          restarting: system?.archiveHealth?.recovery === 'restart-requested',
-          serviceError: !!data.systemError,
-        })
-      : null;
   if (logoutState !== 'idle')
     return (
       <main className="loading-page">
@@ -194,16 +92,102 @@ export default function App(): JSX.Element {
         )}
       </main>
     );
-  if (!session.authenticated)
-    return (
-      <AuthGate
-        session={session}
-        onDone={(next) => {
-          setTimeZone(next.timeZone ?? 'Asia/Shanghai');
-          setSession(next);
-        }}
-      />
-    );
+  if (!session.authenticated) return <AuthGate session={session} ended={ended} onDone={enter} />;
+  return <Workbench session={session} logout={revokeSession} />;
+}
+
+function Workbench({
+  session,
+  logout,
+}: {
+  session: SessionInfo;
+  logout: () => Promise<void>;
+}): JSX.Element {
+  const lifetime = clientSignal();
+  const [tool, setTool] = useState<Tool | null>(null);
+  const [monitorOpen, setMonitorOpen] = useState(false);
+  const [monitorReturnRequested, setMonitorReturnRequested] = useState(false);
+  const savedWorkbenchPlayback = useRef<WorkspaceState['playback']>(null);
+  const currentListPosition = useRef<WorkspaceState['list']>(null);
+  const [returnPosition, setReturnPosition] = useState<WorkspaceState['list']>(null);
+  const returnFocus = useRef(false);
+  const [revealSubject, setRevealSubject] = useState<{ id: string; token: number } | null>(null);
+  const workspace = useRef<HTMLDivElement>(null),
+    viewer = useRef<HTMLElement>(null);
+  const [anchor] = useState(() => new RowAnchorStore());
+  const calendar = useWorkbenchView(session, !monitorOpen);
+  const { storageKey } = calendar;
+  const data = useWorkbenchData(
+    {
+      historyOpen: tool === 'history',
+      detailOpen: tool === 'status',
+      workbenchVisible: !monitorOpen,
+    },
+    (rows) => media.closeMissing(rows),
+  );
+  const { subjects, system } = data;
+  const media = useWorkbenchPlayback(subjects, calendar, handleUnauthorized);
+  const { selected, selection } = media;
+  const counts = useMemo(() => subjectCounts(subjects), [subjects]);
+  const filtered = useMemo(
+    () => visibleSubjects(subjects, calendar.directoryFilters),
+    [subjects, calendar.directoryFilters],
+  );
+  useEffect(() => {
+    if (monitorOpen) return;
+    const saved = calendar.takeSavedPlayback(data.subjectsLoaded);
+    const subject = subjects.find((row) => row.id === saved?.subjectId);
+    if (saved && subject) media.restore(subject, saved);
+  }, [storageKey, calendar.preferencesReady, data.subjectsLoaded, subjects, monitorOpen]);
+  calendar.rememberPlayback(monitorOpen ? savedWorkbenchPlayback.current : media.position);
+  useEffect(() => {
+    if (monitorOpen || !returnFocus.current) return;
+    returnFocus.current = false;
+    workspace.current?.querySelector<HTMLButtonElement>('.monitor-wall-trigger')?.focus();
+  }, [monitorOpen]);
+
+  function openMonitor(): void {
+    const position = media.position;
+    savedWorkbenchPlayback.current =
+      position?.kind === 'archive' && position.atMs === null ? null : position;
+    setReturnPosition(currentListPosition.current);
+    setTool(null);
+    media.closePlayer();
+    setMonitorOpen(true);
+  }
+  function closeMonitor(): void {
+    const saved = savedWorkbenchPlayback.current;
+    savedWorkbenchPlayback.current = null;
+    returnFocus.current = true;
+    setTool(null);
+    setMonitorReturnRequested(false);
+    setMonitorOpen(false);
+    const subject = subjects.find(({ id }) => id === saved?.subjectId);
+    if (saved && subject) media.restore(subject, saved);
+  }
+
+  function handleUnauthorized(): void {
+    if (lifetime === clientSignal()) endClient('expired');
+  }
+  useEffect(
+    () => () => {
+      coverImages.clear();
+      snapshotImages.clear();
+      clearDeletionProjections();
+    },
+    [],
+  );
+  const health =
+    system || data.systemError
+      ? systemHealthStatus({
+          diskError: system?.disk.error,
+          lowSpace: system?.disk.lowSpace ?? false,
+          maintenanceError: system?.maintenanceError,
+          archiveError: system?.archiveHealth ? system.archiveHealth.error : 'archive_checking',
+          restarting: system?.archiveHealth?.recovery === 'restart-requested',
+          serviceError: !!data.systemError,
+        })
+      : null;
   const content = (
     <main className="app-shell studio-shell">
       <header className="topbar">
@@ -259,10 +243,7 @@ export default function App(): JSX.Element {
                     onChange={data.setGlobalRecording}
                   />
                 }
-                onSaved={async (settings) => {
-                  data.setSystem((current) => (current ? { ...current, settings } : current));
-                  await data.loadSystem();
-                }}
+                onSaved={data.acceptSettings}
               />
             ) : (
               <PanelFeedback kind={data.systemError ? 'error' : 'info'}>
@@ -334,7 +315,7 @@ export default function App(): JSX.Element {
                   onClose={() => setTool((current) => (current === 'keys' ? null : current))}
                   trigger={data.keyBusy ? <ProgressRing /> : <Icon name="key" />}
                 >
-                  <KeyTools onChanged={data.setKeyInfo} onBusyChange={data.setKeySaving} />
+                  <KeyTools onChanged={data.acceptKeys} onBusyChange={data.setKeySaving} />
                 </ToolPopover>
               </>
             }
@@ -406,6 +387,11 @@ export default function App(): JSX.Element {
             subjects={filtered}
             filterKey={calendar.directoryFilters.join(',')}
             selectedId={media.selectedId}
+            playbackClock={
+              media.source?.kind === 'archive' && media.source.subject.id === media.selectedId
+                ? media.playbackClock
+                : undefined
+            }
             fromMs={calendar.view.fromMs}
             toMs={calendar.view.toMs}
             selection={selection}
@@ -414,9 +400,7 @@ export default function App(): JSX.Element {
             nowMs={calendar.nowMs}
             account={
               <AccountTools
-                onImported={async () => {
-                  await data.loadSubjects();
-                }}
+                onMembershipChange={data.refreshSubjectsAfterWrite}
                 open={tool === 'account'}
                 onToggle={() => setTool((current) => (current === 'account' ? null : 'account'))}
                 onClose={() => setTool((current) => (current === 'account' ? null : current))}

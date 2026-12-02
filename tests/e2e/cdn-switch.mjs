@@ -1,3 +1,4 @@
+import { activeRequest } from './support/active-client.mjs';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { startFixture } from './support/fixture.mjs';
@@ -46,8 +47,11 @@ try {
   await panel.locator('.routing-item').filter({ hasText: 'doppiocdn.org' }).click();
   assert.equal((await retry).status(), 200);
   assert.equal(
-    (await (await page.request.get(new URL('/api/network/routes', page.url()).href)).json())
-      .preferences.cdnHost,
+    (
+      await (
+        await activeRequest(page, 'GET', new URL('/api/network/routes', page.url()).href)
+      ).json()
+    ).preferences.cdnHost,
     'edge-hls.doppiocdn.org',
   );
   console.log(

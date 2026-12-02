@@ -112,8 +112,14 @@ try {
   assert(await focused(lane));
   await page.keyboard.press('Enter');
   const initialStart = Number(await lower.getAttribute('aria-valuenow'));
+  const spokenStart = await lower.getAttribute('aria-valuetext');
   await page.keyboard.press('ArrowRight');
   assert.equal(Number(await lower.getAttribute('aria-valuenow')), initialStart + 1000);
+  assert.notEqual(
+    await lower.getAttribute('aria-valuetext'),
+    spokenStart,
+    'A one-second step is audible',
+  );
   await page.keyboard.press('Tab');
   assert(await focused(upper));
   const initialEnd = Number(await upper.getAttribute('aria-valuenow'));
@@ -135,6 +141,35 @@ try {
   assert(range.toMs > range.fromMs);
   const fixed = page.locator(
     `.range-selection:not(.is-drawing)[data-from="${range.fromMs}"][data-to="${range.toMs}"]`,
+  );
+  await fixed.waitFor();
+  const hitTargets = await fixed.getByRole('slider').evaluateAll((handles) =>
+    handles.map((handle) => {
+      const { left, top, width, height } = handle.getBoundingClientRect();
+      const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+      return width >= 24 && height >= 24 && handle.contains(hit);
+    }),
+  );
+  assert.deepEqual(
+    hitTargets,
+    [true, true],
+    'Each end of a narrow recording has its own reachable target',
+  );
+  const startHandle = await fixed.getByRole('slider', { name: '选区起点' }).boundingBox();
+  const startX = startHandle.x + startHandle.width / 2;
+  const startY = startHandle.y + startHandle.height / 2;
+  const resize = waitForBounds();
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX - 12, startY, { steps: 4 });
+  await page.mouse.up();
+  const resized = await resize;
+  const resizedQuery = new URL(resized.url()).searchParams;
+  assert(Number(resizedQuery.get('from')) < range.fromMs);
+  assert.equal(
+    Number(resizedQuery.get('to')),
+    range.toMs,
+    'Dragging the upper target anchors the end',
   );
   await fixed.waitFor();
   await lane.focus();

@@ -3,6 +3,7 @@ import type {
   MediaDeletionJob,
   MediaDeletionQueue,
   MediaDeletionTarget,
+  MediaTimeRange,
 } from '@st-vault/api-schema';
 import { deletionItemStates, type DeletionStore } from './deletion-store.js';
 import type { MediaSelectionStore } from './media-selection-store.js';
@@ -86,6 +87,26 @@ export class DeletionIntents {
       cursor_id TEXT NOT NULL DEFAULT '',scanned BIGINT NOT NULL DEFAULT 0,selected BIGINT NOT NULL DEFAULT 0,
       from_ms BIGINT NOT NULL,to_ms BIGINT NOT NULL,revision BIGINT NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS deletion_intents_subject ON deletion_intents(subject,phase);
+      CREATE OR REPLACE FUNCTION deletion_range_bounds(s text,lo bigint,hi bigint,fence bigint)
+      RETURNS TABLE("fromMs" bigint,"toMs" bigint) LANGUAGE plpgsql STABLE SET search_path FROM CURRENT AS $$
+      BEGIN
+        -- A fragment lasts at most a day; a unit groups starts inside one minute.
+        -- During legacy indexing reserve the maximum overhang on both sides.
+        IF NOT EXISTS(SELECT 1 FROM unit_index WHERE id=1 AND ready=1) THEN
+          RETURN QUERY SELECT GREATEST(0,lo-86460000),LEAST(9007199254740991,hi+86460000);
+          RETURN;
+        END IF;
+        RETURN QUERY SELECT COALESCE((SELECT u.start FROM recording_units u WHERE u.subject=s AND u.deleted=0
+          AND u.created_revision<=fence AND u.start>=GREATEST(0,lo-86460000) AND u.start<lo AND u."end">lo
+          ORDER BY u.start LIMIT 1),lo),
+          COALESCE((SELECT u."end" FROM recording_units u WHERE u.subject=s AND u.deleted=0
+          AND u.created_revision<=fence AND u."end">hi AND u."end"<=hi+86460000 AND u.start<hi
+          ORDER BY u."end" DESC LIMIT 1),hi);
+      END $$;
+      CREATE OR REPLACE VIEW deletion_range_intents AS
+        SELECT i.job,i.subject,i.from_ms,i.to_ms,i.cutoff FROM deletion_intents i
+        WHERE i.payload::jsonb->>'kind'='range' AND i.payload::jsonb->>'baseSelectionId' IS NULL
+          AND COALESCE(jsonb_array_length(i.payload::jsonb#>'{patch,includeUnitIds}'),0)=0;
       CREATE OR REPLACE VIEW deletion_intent_units AS
       SELECT u.id AS unit,i.job FROM recording_units u JOIN deletion_intents i ON i.subject=u.subject
       JOIN media_deletions d ON d.id=i.job WHERE d.state IN ('waiting','preparing') AND u.deleted=0 AND
@@ -94,6 +115,18 @@ export class DeletionIntents {
       UNION ALL SELECT x.unit,x.job FROM deletion_units x JOIN media_deletions d ON d.id=x.job
       WHERE d.state IN (${deletionItemStates});`);
     await initializeDeletionVisibility(this.db);
+  }
+  /** Frozen selection membership can reach beyond the submitted time range. */
+  async visibilityWindow(job: string): Promise<MediaTimeRange> {
+    return (
+      (await this.db
+        .prepare(
+          `SELECT b.* FROM deletion_range_intents i
+      CROSS JOIN LATERAL deletion_range_bounds(i.subject,i.from_ms,i.to_ms,i.cutoff) b
+      WHERE i.job=?`,
+        )
+        .get<MediaTimeRange>(job)) ?? { fromMs: 0, toMs: Number.MAX_SAFE_INTEGER }
+    );
   }
   async admit(
     subject: string,

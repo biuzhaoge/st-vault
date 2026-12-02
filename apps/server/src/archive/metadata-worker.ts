@@ -177,6 +177,7 @@ interface RequestInput {
   includeCleanup?: true;
   activity?: boolean;
   includeProtection?: boolean;
+  includeDirectoryProgress?: boolean;
   stepMs: DirectoryStepMs;
   protection?: string[];
   includePendingDeletion?: boolean;
@@ -1251,6 +1252,11 @@ async function publishDeletionGeneration(id: string, from: number, to: number): 
   const revision = await publishMediaRevision(id, from, to);
   await db.prepare('UPDATE subjects SET deletion_revision=? WHERE id=?').run(revision, id);
 }
+async function publishIntentVisibility(id: string, commandId: string): Promise<MediaTimeRange> {
+  const range = await deletionIntents.visibilityWindow(commandId);
+  await publishDeletionGeneration(id, range.fromMs, range.toMs);
+  return range;
+}
 const calendarZone = deploymentTimeZone();
 const calendarDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: calendarZone,
@@ -1341,7 +1347,12 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
       await selections.copyToDeletion(id, selectionId!, job, selectionPatch ?? {});
       return job;
     }),
-  storageStatus: () => library.status(),
+  storageStatus: async ({ includeDirectoryProgress }) => ({
+    ...library.status(),
+    ...(includeDirectoryProgress
+      ? { directoryMigration: await directoryHours!.migrationStatus() }
+      : {}),
+  }),
   unitIndexStatus: async () => ({ ready: await units.ready(), ...unitIndexObservation }),
   buildRecordingUnits: async ({ limit }) => {
     const building = !(await units.ready());
@@ -1459,27 +1470,22 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
   mediaDeletionJob: async ({ commandId }) => await deletionIntents.lookup(commandId!),
   admitDeletionIntent: async ({ id, commandId, deletionTarget }) =>
     await transaction(async () => {
-      let published = false;
+      let visibilityWindow: MediaTimeRange | undefined;
       const job = await deletionIntents.admit(id, commandId!, deletionTarget!, async () => {
-        // A checked unit or a patched selection can extend outside the UI range.
-        // Until the intent is materialized only its subject is a proven bound.
-        await publishDeletionGeneration(id, 0, Number.MAX_SAFE_INTEGER);
-        published = true;
+        visibilityWindow = await publishIntentVisibility(id, commandId!);
         return currentRevision();
       });
-      return { job, published };
+      return { job, visibilityWindow };
     }),
   prepareDeletionIntent: async (input?: RequestInput) =>
     (await units.ready())
       ? await transaction(async () => {
           const job = await deletionIntents.step(input?.commandId);
-          if (job?.state === 'failed') {
-            await publishDeletionGeneration(
-              job.subjectId,
-              job.fromMs ?? 0,
-              job.toMs ?? Number.MAX_SAFE_INTEGER,
-            );
-          }
+          if (job?.state === 'failed')
+            return {
+              ...job,
+              visibilityWindow: await publishIntentVisibility(job.subjectId, job.id),
+            };
           return job;
         })
       : null,
@@ -1726,10 +1732,11 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
     stepMs,
     ranges = [{ fromMs: from, toMs: to }],
   }) => {
-    const summary = await readDirectoryTiles(db, ids, ranges, stepMs);
+    const summary = await readDirectoryTiles(db, ids, ranges, stepMs, protection);
     const result = buildDirectoryOverview({ ids, from, to, buckets, ranges }, summary);
     for (const row of result.rows) {
-      if (!protection?.includes(row.subjectId)) continue;
+      // A legacy index still building in the background cannot certify an empty mask.
+      if (!row.coverage.visibleUnitRanges || !protection?.includes(row.subjectId)) continue;
       const version = await snapshotLayoutVersion(row.subjectId);
       row.coverage.protectedSpans = [];
       for (const range of sampleRanges(ranges, buckets)) {

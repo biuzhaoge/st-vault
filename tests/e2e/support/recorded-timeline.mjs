@@ -11,11 +11,11 @@ export async function showRecordedTimeline(page, row, { archiveStart, archiveEnd
   await lane.waitFor();
   const initial = await laneBounds(lane);
   if (archiveStart <= initial.from + initial.msPerPixel) {
-    await page.getByRole('button', { name: '前12小时', exact: true }).click();
+    await page.getByRole('button', { name: '前一天', exact: true }).click();
     await row.locator(`.track-lane:not([data-from="${initial.from}"])`).waitFor();
   }
   await lane.locator('.track-clip').first().waitFor();
-  // Raw pointer coordinates are valid only after the real half-day pan has settled.
+  // Raw pointer coordinates are valid only after the real day pan has settled.
   await lane
     .locator(':scope > .timeline-scene')
     .evaluate((scene) => Promise.all(scene.getAnimations().map((animation) => animation.finished)));

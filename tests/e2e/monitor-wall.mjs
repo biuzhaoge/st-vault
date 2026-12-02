@@ -58,17 +58,21 @@ try {
   const opens = [];
   const reservations = [];
   const progressReads = [];
+  const workspaceReads = [];
   const releases = [];
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('request', (request) => {
     const pathname = new URL(request.url()).pathname;
+    if (['/api/archive-calendar', '/api/keys'].includes(pathname)) workspaceReads.push(pathname);
     const room = /^\/api\/subjects\/([^/]+)\/live$/.exec(pathname);
     if (room && request.method() === 'POST') opens.push(decodeURIComponent(room[1]));
     const reserve = /^\/api\/subjects\/([^/]+)\/live-reservation$/.exec(pathname);
     if (reserve) reservations.push(decodeURIComponent(reserve[1]));
     const progress = /^\/api\/subjects\/([^/]+)\/live-progress$/.exec(pathname);
-    if (progress) progressReads.push(decodeURIComponent(progress[1]));
+    if (progress || pathname === '/api/live/progress') progressReads.push(pathname);
+    if (request.method() === 'POST' && pathname === '/api/live/close')
+      releases.push(...request.postDataJSON().sessionIds);
     if (request.method() === 'DELETE' && /^\/api\/live\/[^/]+$/.test(pathname))
       releases.push(pathname);
   });
@@ -147,6 +151,16 @@ try {
   });
   await playing(`.monitor-tile[data-subject-id="${id(42)}"] video`);
   await playing(`.monitor-tile[data-subject-id="${id(1)}"] video`);
+  const beforeHiddenChange = workspaceReads.length;
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('stv-sync', { detail: ['timeline', 'keys'] })),
+  );
+  await page.waitForTimeout(300); // drain the shared invalidation batch
+  assert.deepEqual(
+    workspaceReads.slice(beforeHiddenChange),
+    [],
+    'Hidden workbench surfaces do not read while the wall is open',
+  );
   for (const value of [42, 1])
     assert.equal(
       await tile(value)
@@ -177,28 +191,61 @@ try {
     'Names remain visible in the upper-left corner of each tile',
   );
   const initialWidth = (await tile(42).boundingBox()).width;
-  // The fixture's two ordinary owner slots are occupied. Only the head tile
-  // waits on HTTP, with no upstream opens or progress polling for waiting tiles.
-  subjects.set(3, status('PUBLIC', 800));
-  subjects.set(6, status('PUBLIC', 600));
-  await Promise.all([
-    page.waitForRequest((req) =>
-      req.url().endsWith(`/${encodeURIComponent(id(3))}/live-reservation`),
-    ),
-    refresh(),
-  ]);
-  await waitTiles([42, 1, 3, 6, 4]);
-  await tile(6).getByText('等待直播通道', { exact: true }).waitFor();
-  assert.ok(!reservations.includes(id(6)));
-  assert.ok(!opens.some((room) => room === id(3) || room === id(6)));
-  assert.ok(!progressReads.some((room) => room === id(3) || room === id(6)));
-  subjects.set(1, status('OFFLINE'));
+  // Exercise actual moving media beyond the previous session ceiling, including a
+  // new group arriving while the original two cameras are already playing.
+  const expansion = [3, 6, ...Array.from({ length: 30 }, (_, index) => index + 7)];
+  for (const [index, value] of expansion.entries())
+    subjects.set(value, status('PUBLIC', 900 - index));
+  const startingReads = progressReads.length;
   await refresh();
-  await playing(`.monitor-tile[data-subject-id="${id(3)}"] video`);
-  assert.equal(reservations.filter((room) => room === id(3)).length, 1);
-  subjects.set(3, status('OFFLINE'));
-  subjects.set(6, status('OFFLINE'));
-  subjects.set(1, status('PUBLIC', 2000));
+  await waitTiles([42, 1, ...expansion, 4]);
+  const expectedLive = 2 + expansion.length;
+  await page.waitForFunction(
+    (count) => {
+      const videos = [...document.querySelectorAll('.monitor-tile video')];
+      return (
+        videos.length === count &&
+        videos.every((video) => !video.paused && video.readyState >= 2 && video.currentTime > 0)
+      );
+    },
+    expectedLive,
+    { timeout: 65000 },
+  );
+  const firstFrames = await wall
+    .locator('video')
+    .evaluateAll((videos) =>
+      videos.map((video) => video.getVideoPlaybackQuality().totalVideoFrames),
+    );
+  await page.waitForFunction(
+    (frames) => {
+      const videos = [...document.querySelectorAll('.monitor-tile video')];
+      return (
+        videos.length === frames.length &&
+        videos.every(
+          (video, index) => video.getVideoPlaybackQuality().totalVideoFrames > frames[index],
+        )
+      );
+    },
+    firstFrames,
+    { timeout: 30000 },
+  );
+  assert.equal(await tile(4).locator('video').count(), 0);
+  for (const value of expansion) assert.equal(opens.filter((room) => room === id(value)).length, 1);
+  assert.equal(reservations.length, 0, 'Each room is opened with one HTTP request');
+  assert.equal(
+    progressReads.slice(startingReads).filter((path) => path.includes('/subjects/')).length,
+    0,
+  );
+  await Promise.all([
+    page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/live/progress' && response.ok(),
+    ),
+    page.evaluate(() =>
+      window.dispatchEvent(new CustomEvent('stv-sync', { detail: ['playback'] })),
+    ),
+  ]);
+  console.log(`[qa] ${expectedLive} public videos playing together plus one private cover`);
+  for (const value of expansion) subjects.set(value, status('OFFLINE'));
   await refresh();
   await waitTiles([42, 1, 4]);
   await playing(`.monitor-tile[data-subject-id="${id(1)}"] video`);
@@ -252,7 +299,10 @@ try {
   const firstRelease = Promise.withResolvers();
   const allowRelease = Promise.withResolvers();
   await page.route('**/api/live/*', async (route) => {
-    if (route.request().method() === 'DELETE') {
+    if (
+      route.request().method() === 'DELETE' ||
+      new URL(route.request().url()).pathname === '/api/live/close'
+    ) {
       firstRelease.resolve();
       await allowRelease.promise;
     }
@@ -261,8 +311,9 @@ try {
   try {
     const releaseRequest = page.waitForRequest(
       (request) =>
-        request.method() === 'DELETE' &&
-        /^\/api\/live\/[^/]+$/.test(new URL(request.url()).pathname),
+        (request.method() === 'DELETE' &&
+          /^\/api\/live\/[^/]+$/.test(new URL(request.url()).pathname)) ||
+        (request.method() === 'POST' && new URL(request.url()).pathname === '/api/live/close'),
     );
     await exit.focus();
     await page.keyboard.press('Enter');
@@ -270,16 +321,22 @@ try {
     await firstRelease.promise;
     await trigger.waitFor({ timeout: 3000 });
     await wall.waitFor({ state: 'detached' });
-    assert.equal(
-      opens.length,
-      opensBeforeReturn,
-      'Live playback waits for the wall leases to close',
+    await playing('.studio-viewer .player-stage video');
+    assert.deepEqual(
+      opens.slice(opensBeforeReturn),
+      [id(42)],
+      'Workbench playback starts while a wall release is slow',
     );
   } finally {
     allowRelease.resolve();
   }
   await trigger.waitFor();
   await playing('.studio-viewer .player-stage video');
+  for (const endpoint of ['/api/archive-calendar', '/api/keys'])
+    assert(
+      workspaceReads.slice(beforeHiddenChange).includes(endpoint),
+      `Return reconciles ${endpoint}`,
+    );
   assert.equal(opens.at(-1), id(42), 'Returning restores the previous workbench stream');
   assert.ok(releases.length > beforeReturn, 'Leaving closes the remaining wall stream');
   assert.equal(
@@ -323,7 +380,12 @@ try {
     await page.getByRole('button', { name: '在线', exact: true }).click();
     await row(2).click();
     assert.equal(await row(2).getAttribute('aria-current'), 'true');
-    assert.equal(opens.length, beforeLateReturn, 'A new choice can wait for the outstanding lease');
+    await playing('.studio-viewer .player-stage video');
+    assert.equal(
+      opens.slice(beforeLateReturn).at(-1),
+      id(2),
+      'A new choice opens while the old lease is closing',
+    );
     const releasedLate = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === `/api/live/${sessionId}` &&
@@ -333,7 +395,7 @@ try {
     allowDelete.resolve();
     await releasedLate;
     await playing('.studio-viewer .player-stage video');
-    assert.deepEqual(opens.slice(beforeLateReturn), [id(2)]);
+    assert.equal(opens.at(-1), id(2));
   } finally {
     allowDelete.resolve();
     allowOpen.resolve();

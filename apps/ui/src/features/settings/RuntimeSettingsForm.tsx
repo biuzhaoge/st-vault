@@ -29,7 +29,7 @@ export function RuntimeSettingsForm({
   recording,
 }: {
   settings: RuntimeSettings;
-  onSaved: (settings: RuntimeSettings) => Promise<void>;
+  onSaved: (settings: RuntimeSettings) => void;
   recording: React.ReactNode;
 }): JSX.Element {
   const [edits, setEdits] = useState<Partial<SettingsDraft>>({});
@@ -104,7 +104,7 @@ export function RuntimeSettingsForm({
       });
       setEdits({});
       setMessage(tr('设置已保存'));
-      void onSaved(saved).catch((cause: unknown) => setError(messageFor(cause)));
+      onSaved(saved);
     } catch (cause) {
       setError(tr('设置保存失败：{{v0}}', { v0: messageFor(cause) }));
     } finally {
@@ -128,7 +128,7 @@ export function RuntimeSettingsForm({
         <PanelSection title={tr('同步与存储')}>
           <PanelField
             label={tr('统一同步间隔（秒）')}
-            hint={tr('清单、状态、图片和时间线共用此间隔。')}
+            hint={tr('后台按此间隔同步。页面只刷新当前可见的内容。')}
           >
             <input
               type="number"

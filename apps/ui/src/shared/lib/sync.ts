@@ -7,6 +7,7 @@ import {
 } from '@st-vault/api-schema';
 import { DisplayClock } from './display-clock';
 import { ApiError, ReadRetryError } from './api';
+import { clientUrl, endClient, SESSION_VERIFY } from './workspace-client';
 type Invalidation = Pick<
   SyncChange,
   'timelineSubjectIds' | 'timelineWindow' | 'timelineRanges' | 'calendarChanged'
@@ -136,13 +137,20 @@ export function usePageSync(enabled: boolean, configuredMs = 5000): void {
     };
     const connect = (): void => {
       close();
-      if (stopped || document.visibilityState !== 'visible') return;
+      if (stopped) return;
       if (typeof EventSource === 'undefined') {
         if (!completeStartup()) publishClock(displayClock.now(), true);
         return;
       }
-      const stream = new EventSource('/api/sync');
+      const stream = new EventSource(clientUrl('/api/sync'));
       source = stream;
+      stream.addEventListener('session-ended', () => {
+        if (stopped || source !== stream) return;
+        stopped = true;
+        close();
+        completeStartup();
+        endClient('replaced');
+      });
       stream.addEventListener('ready', () => {
         if (stopped || source !== stream || document.visibilityState !== 'visible') return;
         connected = true;
@@ -180,7 +188,7 @@ export function usePageSync(enabled: boolean, configuredMs = 5000): void {
         }
       });
       stream.addEventListener('change', (event) => {
-        if (stopped || source !== stream) return;
+        if (stopped || source !== stream || document.visibilityState !== 'visible') return;
         try {
           const data = JSON.parse((event as MessageEvent<string>).data) as {
             topics?: unknown;
@@ -235,6 +243,8 @@ export function usePageSync(enabled: boolean, configuredMs = 5000): void {
       });
       stream.onerror = () => {
         if (stopped || source !== stream) return;
+        if (stream.readyState === EventSource.CLOSED)
+          window.dispatchEvent(new Event(SESSION_VERIFY));
         close();
         completeStartup();
         if (document.visibilityState === 'visible') {
@@ -244,14 +254,17 @@ export function usePageSync(enabled: boolean, configuredMs = 5000): void {
       };
     };
     const visibility = (): void => {
+      if (stopped) return;
       if (document.visibilityState === 'visible') {
         display();
         connect();
-      } else close();
+      }
+      // Keep the existing stream in hidden tabs for immediate session end. Clock ticks,
+      // invalidations and synchronized reads remain foreground-only.
     };
     connect();
     const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
+      if (stopped || document.visibilityState !== 'visible') return;
       display();
       const now = Date.now();
       if (
@@ -314,6 +327,7 @@ export function useSyncRefresh(
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
+    let activeRead: AbortController | undefined;
     let lastReadAt = -Infinity;
     let running = false,
       queued = false,
@@ -338,6 +352,7 @@ export function useSyncRefresh(
       running = true;
       const requestController = new AbortController(),
         cancel = (): void => requestController.abort();
+      activeRead = requestController;
       controller.signal.addEventListener('abort', cancel, { once: true });
       const deadline = window.setTimeout(
         () =>
@@ -369,6 +384,7 @@ export function useSyncRefresh(
         .finally(() => {
           window.clearTimeout(deadline);
           controller.signal.removeEventListener('abort', cancel);
+          activeRead = undefined;
           running = false;
           if (queued) {
             queued = false;
@@ -379,12 +395,24 @@ export function useSyncRefresh(
     const schedule = (invalidation?: Invalidation): void => {
       if (invalidation) pending = mergeInvalidations(pending, invalidation);
       if (failed && Date.now() < failed.notBeforeMs) return;
-      if (!controller.signal.aborted && scheduled === undefined)
+      if (
+        !controller.signal.aborted &&
+        document.visibilityState === 'visible' &&
+        scheduled === undefined
+      )
         scheduled = window.setTimeout(() => {
           scheduled = undefined;
           run();
         }, 80);
     };
+    const visibility = () => {
+      if (document.visibilityState === 'visible') return; // The shared SSE reconnect reconciles on resume.
+      activeRead?.abort();
+      window.clearTimeout(scheduled);
+      scheduled = undefined;
+      queued = false;
+    };
+    document.addEventListener('visibilitychange', visibility);
     const subscribed = key.split('|');
     const notice = (event: Event): void => {
       const detail = (event as CustomEvent<SyncTopic[] | SyncChange>).detail;
@@ -392,10 +420,16 @@ export function useSyncRefresh(
       const change: SyncChange = Array.isArray(detail) ? { topics: detail } : detail;
       const match = change.topics.filter((topic) => subscribed.includes(topic));
       if (!match.length) return;
+      // Only a standalone personal notification is a scoped favorite commit.
+      // A heartbeat can also report a global personal change alongside another row's timeline.
+      const personalCommit = change.topics.length === 1 && change.topics[0] === 'personal';
       const ids =
         'localSubjectId' in change && typeof change.localSubjectId === 'string'
           ? [change.localSubjectId]
-          : match.includes('timeline') && match.every((t) => t === 'subjects' || t === 'timeline')
+          : personalCommit ||
+              (match.includes('timeline') &&
+                match.every((t) => t === 'subjects' || t === 'timeline' || t === 'seen')) ||
+              match.every((t) => t === 'seen')
             ? change.timelineSubjectIds
             : undefined;
       if (ids?.length && timelineSubjectId && !ids.includes(timelineSubjectId)) return;
@@ -425,6 +459,7 @@ export function useSyncRefresh(
     return () => {
       controller.abort();
       window.clearTimeout(scheduled);
+      document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener(EVENT, notice);
       window.removeEventListener(CLOCK, clock);
     };

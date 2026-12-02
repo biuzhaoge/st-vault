@@ -259,7 +259,10 @@ try {
             `/api/subjects/${encodeURIComponent(subjectId)}/unit-favorites/query`,
             {
               method: 'POST',
-              headers: { 'content-type': 'application/json' },
+              headers: {
+                'content-type': 'application/json',
+                'x-stv-client': history.state.stvClient,
+              },
               body: JSON.stringify({ unitIds: [unitId] }),
             },
           );

@@ -15,8 +15,9 @@
   z-index: 1;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 4px 10px 4px 7px;
+  justify-content: center;
+  gap: var(--control-gap);
+  padding: 3px var(--control-padding-inline);
   color: var(--ink);
   font-size: 12px;
   font-weight: 550;

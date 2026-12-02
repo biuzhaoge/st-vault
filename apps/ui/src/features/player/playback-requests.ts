@@ -1,13 +1,8 @@
-import type {
-  LivePlaybackResponse,
-  MediaTimeRange,
-  PlaybackResponse,
-  Subject,
-} from '@st-vault/api-schema';
+import type { MediaTimeRange, PlaybackResponse, Subject } from '@st-vault/api-schema';
 import { ApiError, request } from '../../shared/lib/api';
 import type { ArchivePlayerSource, PlayerSource } from './MediaSlot';
 import { archiveRequest } from './archive-request';
-import { releaseLive, reserveLive } from './live-reservation';
+import { openLiveStream } from './live-session';
 
 export async function openLiveSource(
   subject: Subject,
@@ -16,24 +11,8 @@ export async function openLiveSource(
   onAdmitted?: () => void,
 ): Promise<PlayerSource> {
   const path = `/api/subjects/${encodeURIComponent(subject.id)}/live`;
-  const reservation = await reserveLive(`${path}-reservation`, signal, replaceSession);
-  try {
-    signal.throwIfAborted();
-    onAdmitted?.();
-    const stream = await request<LivePlaybackResponse>(path, {
-      method: 'POST',
-      operation: 'session',
-      signal,
-      headers: { 'x-stv-live-reservation': reservation },
-    });
-    return { kind: 'live', subject, stream };
-  } catch (error) {
-    // The server might have granted the slot even if its opening response was lost.
-    await releaseLive(reservation, signal.aborted).catch((cleanup: unknown) =>
-      console.warn('Abandoned live reservation release failed', cleanup),
-    );
-    throw error;
-  }
+  const stream = await openLiveStream(path, signal, replaceSession, onAdmitted);
+  return { kind: 'live', subject, stream };
 }
 
 export async function openArchiveSource(

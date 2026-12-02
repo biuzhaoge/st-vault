@@ -6,6 +6,7 @@ import {
   type AccountSyncStatus,
 } from '@st-vault/api-schema';
 import { request } from '../../shared/lib/api';
+import { clientUrl } from '../../shared/lib/workspace-client';
 import { messageFor } from '../../shared/lib/errors';
 import { useSyncRefresh, syncReadFailure, type SyncReadResult } from '../../shared/lib/sync';
 import { ToolPopover } from '../../shared/ui/ToolPopover';
@@ -18,12 +19,12 @@ import { DisconnectAccountDialog } from './DisconnectAccountDialog';
 import { readCookieDraft, writeCookieDraft } from './cookie-draft';
 
 export function AccountTools({
-  onImported,
+  onMembershipChange,
   open,
   onToggle,
   onClose,
 }: {
-  onImported: () => Promise<void>;
+  onMembershipChange: () => void;
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
@@ -97,7 +98,9 @@ export function AccountTools({
       return syncReadFailure(cause, signal);
     }
   }, []);
-  useSyncRefresh(['account'], load, true, open ? 'panel' : '', {
+  useSyncRefresh(['account'], load);
+  useSyncRefresh([], load, open, 'panel', {
+    readOnMount: false,
     onClock: open,
     clockIntervalMs: 30000,
   });
@@ -122,9 +125,7 @@ export function AccountTools({
           revision.current++;
           if (result.draft) updateDraft(result.draft.cookiesText, result.draft.origin ?? origin);
           setEditing(false);
-          void onImported().catch((cause: unknown) => {
-            if (mounted.current) setError(messageFor(cause));
-          });
+          onMembershipChange();
         }
       } else {
         const result = await request<AccountSyncResult>('/api/account-sync', {
@@ -138,9 +139,7 @@ export function AccountTools({
           setStatusError('');
           revision.current++;
           setEditing(false);
-          void onImported().catch((cause: unknown) => {
-            if (mounted.current) setError(messageFor(cause));
-          });
+          onMembershipChange();
         }
       }
     } catch (cause) {
@@ -172,7 +171,7 @@ export function AccountTools({
   const face =
     avatar && failedAvatar !== avatar ? (
       <img
-        src={avatar}
+        src={clientUrl(avatar)}
         alt=""
         decoding="async"
         referrerPolicy="no-referrer"
@@ -185,7 +184,7 @@ export function AccountTools({
     <ToolPopover
       title={tr('账户')}
       icon="user"
-      size="wide"
+      size={account?.connected && !editing ? 'compact' : 'wide'}
       className={`account-tool${account?.connected ? ' connected' : ''}`}
       open={open}
       onToggle={onToggle}

@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { accountSyncConfigSchema, playbackSchema, policySchema, timelineSchema } from './index.js';
+import {
+  accountSyncConfigSchema,
+  directoryStepMs,
+  playbackSchema,
+  policySchema,
+  timelineSchema,
+} from './index.js';
 
 const day = 86400000;
 
 describe('request schema contracts', () => {
+  it('maps the seven visible calendar spans to three index resolutions', () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map(directoryStepMs)).toEqual([
+      900000, 1800000, 1800000, 3600000, 3600000, 3600000, 3600000,
+    ]);
+  });
   it('retains defaults, coercion and complete seven-day playback windows', () => {
     expect(accountSyncConfigSchema.parse({ cookiesText: 'synthetic' })).toEqual({
       cookiesText: 'synthetic',

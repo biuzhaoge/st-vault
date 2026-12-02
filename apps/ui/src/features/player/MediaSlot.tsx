@@ -3,11 +3,12 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } f
 import type Hls from 'hls.js';
 import type { LivePlaybackResponse, PlaybackResponse, Subject } from '@st-vault/api-schema';
 import { request, ApiError } from '../../shared/lib/api';
+import { clientUrl } from '../../shared/lib/workspace-client';
 import { loadPlayerEngine } from './player-engine';
 import { archiveMediaEnd } from './playback-continuation';
 import type { MediaPhase } from './player-status';
 import { LiveClock } from './live-clock';
-import { releaseLive } from './live-reservation';
+import { releaseLive } from './live-session';
 import { createMediaTimeIndex, playbackEndUtc, utcToMediaTime } from '../timeline/timeline';
 
 export type PlayerSource =
@@ -105,8 +106,9 @@ export const MediaSlot = forwardRef<MediaSlotHandle, Props>(function MediaSlot(p
       previousRelease = releases.get(key);
     if (previousRelease !== undefined) clearTimeout(previousRelease);
     releases.delete(key);
-    const manifestUrl =
-      source.kind === 'live' ? source.stream.manifestUrl : source.playback.manifestUrl;
+    const manifestUrl = clientUrl(
+      source.kind === 'live' ? source.stream.manifestUrl : source.playback.manifestUrl,
+    );
     const mediaEnd = source.kind === 'archive' ? archiveMediaEnd(source.playback) : Infinity;
     let cancelled = false,
       hls: Hls | null = null,

@@ -1,5 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createHttp } from './http.js';
+import { createHttp, waitFor } from './http.js';
+
+it('observes already-started work even when its caller has already cancelled', async () => {
+  let fail!: (error: Error) => void;
+  const work = new Promise<number>((_resolve, reject) => {
+    fail = reject;
+  });
+  const subscribe = vi.spyOn(work, 'then');
+  await expect(waitFor(work, AbortSignal.abort())).rejects.toMatchObject({
+    code: 'cancelled',
+  });
+  expect(subscribe).toHaveBeenCalled();
+  fail(new Error('late operation failure'));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+});
 
 const address = 'https://stripchat.com/api/front/v2/models/42/cam';
 const allow = (url: URL): boolean => url.origin === new URL(address).origin;

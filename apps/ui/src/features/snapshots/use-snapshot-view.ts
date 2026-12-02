@@ -162,20 +162,22 @@ export function useSnapshotView({
     },
     !!subject && !!shown?.items.length,
     personalScope,
+    { timelineSubjectId: subject?.id },
   );
   const markers = pagePersonal?.scope === personalScope ? pagePersonal.value : null;
   // Unit identities survive page/window changes. Keep known display facts while
   // fetching the new page; mutations still require the exact markers scope below.
   const displayMarkers =
     pagePersonal && pagePersonal.value.subjectId === subject?.id ? pagePersonal.value : null;
-  const deletions = useDeletionProjections();
+  const deletions = useDeletionProjections(subject?.id ?? null);
   // Keep decoded survivors from the existing packet until the reselected
   // window is ready. Reads during admission could rebound into the old layout.
   const holdingPage =
     reselecting ||
     deletions.some(
-      ({ job, target }) =>
+      ({ job, target, pendingAdmission }) =>
         job.subjectId === subject?.id &&
+        pendingAdmission !== 'uncertain' &&
         job.state === 'preparing' &&
         job.deletionRevision === undefined &&
         overlappingWindows(target, range),
@@ -286,7 +288,7 @@ export function useSnapshotView({
   );
 
   useSyncRefresh(
-    ['timeline', 'subjects'],
+    ['timeline'],
     async (signal): Promise<SyncReadResult> => {
       if (!subject) return;
       const generation = viewController.invalidate();

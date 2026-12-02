@@ -37,6 +37,26 @@ const system: SystemInfo = {
     },
   ],
 };
+it('shows completed and remaining timeline migration progress in a single row', () => {
+  const html = renderToStaticMarkup(
+    <SystemSummary
+      system={{
+        ...system,
+        backgroundTasks: [
+          {
+            id: 'timeline-index-migration',
+            group: 'processing',
+            state: 'running',
+            processed: 3,
+            total: 8,
+          },
+        ],
+      }}
+      autoRecordingCount={0}
+    />,
+  );
+  expect(html).toMatch(/data-status-row="timeline-index-migration"[^>]*>.*?已迁移 3 \/ 8 位主播/);
+});
 it('keeps download details in their task row and exposes the full message in help', () => {
   const note = '部分图片下载失败，已有图片继续使用。';
   const html = renderToStaticMarkup(

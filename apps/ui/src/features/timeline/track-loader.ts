@@ -163,6 +163,11 @@ export class TrackLoader {
   pause(): void {
     if (this.plan && !this.plan.paused) this.update({ ...this.plan, paused: true });
   }
+  suspend(): void {
+    this.pause();
+    for (const flight of this.running) flight.controller.abort();
+    this.running.clear();
+  }
   invalidate(
     ids: readonly string[],
     window?: { fromMs: number; toMs: number },

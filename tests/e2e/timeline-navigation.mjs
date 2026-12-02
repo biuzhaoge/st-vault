@@ -86,18 +86,15 @@ try {
         node.clientWidth -
         node.querySelector('.view-position-window').getBoundingClientRect().width,
     );
-  const halfDayTravel = (travel * 0.5) / Number(await grip.getAttribute('aria-valuemax'));
+  const dayTravel = travel / Number(await grip.getAttribute('aria-valuemax'));
   await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + gripBox.height / 2);
   await page.mouse.down();
-  await page.mouse.move(
-    gripBox.x + gripBox.width / 2 - halfDayTravel,
-    gripBox.y + gripBox.height / 2,
-  );
+  await page.mouse.move(gripBox.x + gripBox.width / 2 - dayTravel, gripBox.y + gripBox.height / 2);
   await page.locator('.view-position[data-gesture="move"]').waitFor();
   assert.deepEqual(await thumbShape(), restingShape, 'Dragging retains the same capsule shape');
   await page.mouse.up();
   await page.waitForFunction(
-    (from) => Number(document.querySelector('.track-lane').dataset.from) === from - 43200000,
+    (from) => Number(document.querySelector('.track-lane').dataset.from) === from - 86400000,
     beforeDrag,
   );
   assert.deepEqual(await thumbShape(), restingShape, 'Releasing retains the same capsule shape');
@@ -205,32 +202,21 @@ try {
     requestAnimationFrame(sample);
   });
   const initialFrom = Number(await page.locator('.track-lane').first().getAttribute('data-from'));
-  const partialBefore = new Date(initialFrom + 8 * 3600000).getUTCHours() === 12;
-  if (partialBefore)
-    assert.deepEqual((await page.locator('.ruler-half-label').allTextContents()).sort(), [
-      '上午',
-      '下午',
-    ]);
   const clickedAt = await page.evaluate(() => performance.now());
-  await page.getByRole('button', { name: '前12小时', exact: true }).click();
+  await page.getByRole('button', { name: '前一天', exact: true }).click();
   await page.waitForTimeout(80);
-  if (!partialBefore)
-    assert.deepEqual((await page.locator('.ruler-half-label').allTextContents()).sort(), [
-      '上午',
-      '下午',
-    ]);
   await page.locator('.track-table-scroll').evaluate((node) => {
     node.scrollTop += 5 * node.querySelector('.track-row').getBoundingClientRect().height;
   });
   await page.waitForTimeout(80);
-  await page.getByRole('button', { name: '后12小时', exact: true }).click();
+  await page.getByRole('button', { name: '后一天', exact: true }).click();
   await page.waitForTimeout(80);
   await page.getByRole('slider', { name: '视窗起点', exact: true }).press('ArrowLeft');
   await page.waitForTimeout(600);
   await verifySpanLabel();
-  await page.getByRole('button', { name: '前12小时', exact: true }).click();
+  await page.getByRole('button', { name: '前一天', exact: true }).click();
   await page.waitForTimeout(60);
-  await page.getByRole('button', { name: '后12小时', exact: true }).click();
+  await page.getByRole('button', { name: '后一天', exact: true }).click();
   await page.waitForTimeout(60);
   await page.waitForTimeout(600);
   const samples = await page.evaluate(() => {
@@ -409,7 +395,7 @@ try {
     },
     { denseId, tinyId },
   );
-  assert.equal(denseBucketCount, 84);
+  assert.equal(denseBucketCount, 168);
   await page.waitForTimeout(400);
   console.log(
     JSON.stringify(
@@ -498,11 +484,11 @@ try {
     page.getByRole('slider', { name: '视窗起点', exact: true }).press('ArrowRight'),
   );
   await verifyViewportReveal(
-    () => page.getByRole('button', { name: '前12小时', exact: true }).click(),
+    () => page.getByRole('button', { name: '前一天', exact: true }).click(),
     true,
   );
   await verifyViewportReveal(
-    () => page.getByRole('button', { name: '后12小时', exact: true }).click(),
+    () => page.getByRole('button', { name: '后一天', exact: true }).click(),
     true,
   );
   await verifyViewportReveal(() => page.getByRole('button', { name: '离线', exact: true }).click());

@@ -10,7 +10,7 @@ import { PreviewDiskCache } from './disk-cache.js';
 import { LibraryImages } from '../library/images.js';
 import { createSubjectAvatars } from './avatars.js';
 import type { SyncClock } from '../runtime/sync-clock.js';
-import { LiveCoverSampling } from './live-cover-sampling.js';
+
 import path from 'node:path';
 import { coverSource } from '../provider/cover-source.js';
 import { DerivativeDiagnostics } from './derivative-diagnostics.js';
@@ -86,13 +86,11 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
           root: options.cacheRoot,
           mediaRoot: options.mediaRoot,
           archive: {
-            listSubjects: options.archive.listSubjects.bind(options.archive),
             getSubject: options.archive.getSubject.bind(options.archive),
             getSetting: options.archive.getSetting.bind(options.archive),
             setSetting: options.archive.setSetting.bind(options.archive),
             withBackgroundReads: options.archive.withBackgroundReads?.bind(options.archive),
           },
-          clock: options.clock,
           mediaBusy: options.mediaBusy,
           fetch: options.fetch,
           concurrency: options.networkConcurrency,
@@ -126,7 +124,7 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
     closing: Promise<void> | undefined;
   const emptyWindows = new Map<string, number>();
   const decoderBudget = new MediaBudget(options.decoderConcurrency ?? 1),
-    networkBudget = new MediaBudget(options.networkConcurrency ?? 2),
+    networkBudget = new MediaBudget(options.networkConcurrency ?? 2, options.mediaBusy),
     queryBudget = new MediaBudget(options.readConcurrency ?? 4),
     coverReadBudget = new MediaBudget(options.readConcurrency ?? 4);
   // Bound waiters by their resource class rather than competing for a global
@@ -280,10 +278,12 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
     ),
   ];
   const observedSources = new Map<string, string | null>();
-  const liveCovers = new LiveCoverSampling(now, !!options.clock, (id) => {
-    pendingCovers.add(id);
-    schedule();
-  });
+  const checked = new Map<string, { at: number; requestedAt: number; live: boolean }>();
+  const refreshing = new Map<
+    string,
+    { controller: AbortController; work: Promise<Uint8Array | null>; readers: number }
+  >();
+  const recentDemandMs = 60000;
   const versions = new Map<string, string>();
   const coverDiagnostics = new DerivativeDiagnostics(now);
   const coverFailures = new Map<
@@ -378,23 +378,19 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
     defaultDownloads.set(key, work);
     return work;
   };
-  const fetchCover = async (
-    id: string,
-    abort: AbortSignal,
-    background = false,
-  ): Promise<Uint8Array | null> => {
+  const fetchCover = async (id: string, abort: AbortSignal): Promise<Uint8Array | null> => {
     const broadcaster = await options.archive.getSubject(id, { activity: false });
     if (!broadcaster) {
       coverFailures.delete(id);
       observedSources.delete(id);
-      liveCovers.forget(id);
+
       versions.delete(id);
       return null;
     }
     const providerId = broadcaster.providerId,
       key = 'cover:' + providerId;
     const hit = cached(key);
-    if (hit && !background) return hit;
+
     const local = hit ?? (await coverDisk?.get(key));
     const previous = local && previewImageType(local) ? local : null;
     let source: string | null = null;
@@ -404,7 +400,7 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
       const storedSource = coverSource(await options.archive.subjectPreview?.(id));
       const live = observedSources.get(id);
       source = live ?? storedSource;
-      if (live && !closed) liveCovers.sampled(id);
+
       if (!source) {
         coverFailures.delete(id);
         if (previous) save(key, previous, 15000, true);
@@ -453,31 +449,39 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
       return previous;
     }
   };
-  const downloadCover = (job: string): Promise<void> =>
-    run(networkLane, undefined, async (abort) => {
-      if (!job.startsWith('default:')) {
-        await fetchCover(job, abort, true);
-        return;
+  const refreshCover = async (id: string, signal?: AbortSignal): Promise<Uint8Array | null> => {
+    let flight = refreshing.get(id);
+    if (!flight) {
+      const controller = new AbortController();
+      const work = run(networkLane, controller.signal, async (abort) => {
+        coverStartedAt = now();
+        const bytes = await fetchCover(id, abort);
+        if (!coverFailures.has(id)) coverSucceededAt = now();
+        return bytes;
+      })
+        .catch((error: unknown) => {
+          // Admission and metadata failures are not evidence that an image is missing.
+          if (refreshing.get(id)?.controller === controller) checked.delete(id);
+          throw error;
+        })
+        .finally(() => {
+          if (refreshing.get(id)?.controller === controller) refreshing.delete(id);
+        });
+      flight = { controller, work, readers: 0 };
+      refreshing.set(id, flight);
+    }
+    flight.readers++;
+    try {
+      return await waitFor(flight.work, signal);
+    } finally {
+      // An offscreen tab can leave a shared cold read without cancelling another visible reader.
+      if (--flight.readers === 0 && refreshing.get(id) === flight) {
+        refreshing.delete(id);
+        checked.delete(id);
+        flight.controller.abort();
       }
-      const id = job.slice('default:'.length);
-      const providerId = await subject(id);
-      const source = coverSource(await options.archive.subjectPreview?.(id));
-      if (source) {
-        const failure = coverFailures.get(job);
-        if (failure?.source === source && now() < failure.retryAt) return;
-        try {
-          await loadDefaultCover(providerId, source, abort);
-        } catch (error) {
-          if (abort.aborted) throw new PreviewError('preview_cancelled');
-          failCover(job, source, error);
-          reportCoverFailure(error, source);
-          return;
-        }
-      }
-      coverFailures.delete(job);
-      if (source && !observedSources.get(id) && versions.get(id) !== source)
-        await fetchCover(id, abort, true);
-    });
+    }
+  };
   const renderSnapshot = (
     id: string,
     at: number,
@@ -678,31 +682,27 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
     coverSucceededAt: number | null = null;
   let screenshotRetryAt = Infinity;
   let detachScreenshotRecovery: (() => void) | undefined;
-  const coverIssues = () => [...coverFailures.values()].filter((failure) => !failure.missing);
+  const demandedFailures = () =>
+    [...coverFailures].filter(
+      ([id, failure]) =>
+        !failure.missing && now() - (checked.get(id)?.requestedAt ?? -Infinity) <= recentDemandMs,
+    );
   const preview: PreviewsPort = {
     backgroundTasks: () => {
-      const issues = coverIssues();
+      const issues = demandedFailures().map(([, failure]) => failure);
       const failed = issues.length;
       const rows: BackgroundTask[] = [
         {
           id: 'cover-sync',
           group: 'sync',
-          state: backgroundWork
-            ? 'running'
-            : failed
-              ? 'retrying'
-              : pendingCoverCount() || liveCovers.pending
-                ? 'waiting'
-                : options.cacheRoot
-                  ? 'idle'
-                  : 'disabled',
-          pending: pendingCoverCount() + liveCovers.pending,
+          state: refreshing.size ? 'running' : failed ? 'retrying' : 'idle',
+          pending: networkBudget.stats().waiting,
           failed,
           consecutiveFailures: Math.max(0, ...issues.map((issue) => issue.consecutiveFailures)),
           lastRunAtMs: coverStartedAt,
           lastSuccessAtMs: coverSucceededAt,
           error: failed ? 'cover_refresh_partial' : null,
-          nextRunAtMs: issues.length ? Math.min(...issues.map((value) => value.retryAt)) : null,
+          nextRunAtMs: null,
         },
       ];
       if (avatars) rows.push(avatars.status());
@@ -719,7 +719,10 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
       return Promise.resolve(rows);
     },
     retryCovers: async () => {
-      await queueCovers(queueCoverRetries(true));
+      for (const [id, failure] of demandedFailures()) {
+        failure.retryAt = now();
+        await refreshCover(id);
+      }
     },
     ...(avatars ? { retryAvatars: () => avatars.refresh() } : {}),
     retryScreenshots: async () => {
@@ -751,42 +754,63 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
       }),
     cover: (id, signal, cachedOnly = false) =>
       run(coverLane, signal, async (abort) => {
-        const releaseRead = await coverReadBudget.acquire(abort);
-        let local: { bytes: Uint8Array; stale: boolean } | null;
+        const release = await coverReadBudget.acquire(abort);
+        let local: Uint8Array | null = null;
         try {
           const providerId = await subject(id),
-            key = `cover:${providerId}`,
-            hit = cached(key);
-          if (hit) local = { bytes: hit, stale: false };
+            key = 'cover:' + providerId;
+          const current = cached(key) ?? (await coverDisk?.get(key));
+          if (current && previewImageType(current)) local = current;
           else {
-            const fresh = await coverDisk?.get(key, 15000);
-            if (fresh && previewImageType(fresh)) local = { bytes: fresh, stale: false };
-            else {
-              const current = await coverDisk?.get(key);
-              const stale =
-                current && previewImageType(current) ? current : await defaultCoverDisk?.get(key);
-              local = stale && previewImageType(stale) ? { bytes: stale, stale: true } : null;
-            }
+            const fallback = await defaultCoverDisk?.get(key);
+            if (fallback && previewImageType(fallback)) local = fallback;
           }
         } finally {
-          releaseRead();
+          release();
         }
-        if (local) {
-          if (local.stale && !cachedOnly && !observedSources.has(id)) {
-            pendingCovers.add(id);
-            schedule();
+        if (abort.aborted) throw new PreviewError('preview_cancelled');
+        if (cachedOnly) {
+          if (!local) throw new PreviewError('preview_not_found');
+          return local;
+        }
+        const last = checked.get(id),
+          live = !!observedSources.get(id),
+          failure = coverFailures.get(id),
+          at = now();
+        if (last) last.requestedAt = at;
+        const cooling =
+          last?.live === live &&
+          (failure ? failure.retryAt > at : at - last.at < (live ? 30000 : 15000));
+        if (!cooling) {
+          checked.delete(id);
+          if (checked.size >= 2048) checked.delete(checked.keys().next().value!);
+          checked.set(id, { at, requestedAt: at, live });
+          const work = refreshCover(id, local ? undefined : abort);
+          if (!local) {
+            const bytes = await work;
+            if (!bytes) throw new PreviewError('preview_not_found');
+            return bytes;
           }
-          return local.bytes;
+          // Publish a newer version for the next visible read while serving known pixels immediately.
+          void work.catch((error) => {
+            if (
+              !closed &&
+              !(
+                error instanceof PreviewError &&
+                ['preview_cancelled', 'preview_busy', 'preview_not_found'].includes(error.code)
+              )
+            )
+              coverDiagnostics.record(
+                'cover_background_failed',
+                error instanceof Error ? (error.cause ?? error) : error,
+              );
+          });
+        } else if (!local && refreshing.has(id)) {
+          const bytes = await refreshCover(id, abort);
+          if (bytes) return bytes;
         }
-        if (cachedOnly) throw new PreviewError('preview_not_found');
-        const releaseNetwork = await networkBudget.acquire(abort);
-        try {
-          const bytes = await fetchCover(id, abort);
-          if (!bytes) throw new PreviewError('preview_not_found');
-          return bytes;
-        } finally {
-          releaseNetwork();
-        }
+        if (!local) throw new PreviewError('preview_not_found');
+        return local;
       }),
     snapshotPoint: (id, atMs, signal) =>
       run(queryLane, signal, async () => {
@@ -844,59 +868,19 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
       );
     },
     observeCover: (id, source) => {
-      if (closed || !coverDisk || !/^stripchat:[1-9]\d*$/.test(id)) return;
-      const safe = coverSource(source);
-      const previous = observedSources.get(id);
-      if (
-        observedSources.has(id) &&
-        previous === safe &&
-        (safe === null ||
-          versions.get(id) === safe ||
-          (coverFailures.get(id)?.retryAt ?? 0) > now())
-      )
-        return;
-      observedSources.set(id, safe);
-      if (
-        safe &&
-        previous &&
-        (safe !== previous || !coverFailures.has(id) || liveCovers.has(id)) &&
-        liveCovers.defer(id, safe !== previous)
-      )
-        return;
-      liveCovers.forget(id);
-      pendingCovers.add(id);
-      schedule();
-    },
-    warmSubjectImages: async (ids) => {
-      if (closed || !coverDisk) return;
-      await Promise.all([queueCovers(ids.map((id) => `default:${id}`)), avatars?.warm(ids)]);
-    },
-    warmCovers: async (subjects) => {
-      if (closed || !coverDisk) return;
-      let ids = subjects;
-      if (!ids) {
-        ids = [];
-        // Startup only fills holes. Existing live images wait for a real status
-        // observation instead of briefly reverting to an older list preview.
-        for (const row of await options.archive.listSubjects({ activity: false })) {
-          const bytes = await coverDisk.get(`cover:${row.providerId}`);
-          if (!bytes || !previewImageType(bytes)) ids.push(row.id);
-        }
-      }
-      return queueCovers(ids);
+      if (closed || !/^stripchat:[1-9]\d*$/.test(id)) return;
+      const previous = observedSources.get(id),
+        next = coverSource(source);
+      if (next) observedSources.set(id, next);
+      else observedSources.delete(id);
+      if ((previous ?? null) !== next) coverFailures.delete(id);
     },
     close: () => {
       if (closing) return closing;
       closed = true;
       detachScreenshotRecovery?.();
-      detachCoverRetry?.();
-      clearTimeout(backgroundTimer);
-      pendingCovers.clear();
-      pendingDefaults.clear();
-      for (const waiters of warmWaiters.values()) for (const resolve of waiters) resolve();
-      warmWaiters.clear();
+      checked.clear();
       observedSources.clear();
-      liveCovers.close();
       versions.clear();
       for (const task of tasks) task.controller.abort();
       cache.clear();
@@ -905,10 +889,7 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
       closing = Promise.allSettled(
         [...tasks]
           .map((task) => task.done)
-          .concat(
-            backgroundWork ?? [],
-            screenshotJobs ? screenshotJobs.then((jobs) => jobs.close()) : [],
-          ),
+          .concat(screenshotJobs ? screenshotJobs.then((jobs) => jobs.close()) : []),
       ).then(async () => {
         try {
           await coverDisk?.close();
@@ -923,120 +904,7 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
       return closing;
     },
   };
-  const pendingCovers = new Set<string>(),
-    pendingDefaults = new Set<string>(),
-    pendingCoverCount = () => pendingCovers.size + pendingDefaults.size;
-  const coverQueue = (job: string): Set<string> =>
-    job.startsWith('default:') ? pendingDefaults : pendingCovers;
-  let preferDefaults = false;
-  const warmWaiters = new Map<string, Set<() => void>>();
-  let backgroundTimer: ReturnType<typeof setTimeout> | undefined,
-    backgroundWork: Promise<void> | undefined;
-  const queueCovers = (ids: readonly string[]): Promise<void> => {
-    if (closed) return Promise.resolve();
-    const done = Promise.all(
-      [...new Set(ids)].map((id) => {
-        if (!id.startsWith('default:')) liveCovers.forget(id);
-        coverQueue(id).add(id);
-        return new Promise<void>((resolve) => {
-          const waiters = warmWaiters.get(id) ?? new Set<() => void>();
-          waiters.add(resolve);
-          warmWaiters.set(id, waiters);
-        });
-      }),
-    ).then(() => undefined);
-    backgroundTimer?.ref();
-    schedule();
-    return done;
-  };
-  function queueCoverRetries(manual = false): string[] {
-    const queued: string[] = [];
-    if (closed) return queued;
-    const time = now();
-    for (const [id, failure] of coverFailures) {
-      const queue = coverQueue(id);
-      if (
-        failure.missing ||
-        (!manual && (queue.has(id) || liveCovers.has(id) || failure.retryAt > time))
-      )
-        continue;
-      if (manual) failure.retryAt = time;
-      queue.add(id);
-      queued.push(id);
-      // A heartbeat admits one batch. A manual request owns all of its queued
-      // work, which still runs under the ordinary batch and network limits.
-      if (!manual && queued.length === (options.networkConcurrency ?? 2)) break;
-    }
-    schedule();
-    return queued;
-  }
-  const detachCoverRetry = options.clock?.subscribe('cover-retry', () => {
-    liveCovers.tick();
-    queueCoverRetries();
-  });
-  const schedule = (): void => {
-    if (closed || backgroundTimer || backgroundWork) return;
-    if (!pendingCoverCount()) return;
-    backgroundTimer = setTimeout(
-      () => {
-        backgroundTimer = undefined;
-        const ids: string[] = [];
-        // Roster batches can be large; interleave them with live cover observations.
-        const capacity = options.mediaBusy?.() ? 1 : (options.networkConcurrency ?? 2);
-        while (ids.length < capacity && pendingCoverCount()) {
-          const useDefaults = pendingDefaults.size > 0 && (preferDefaults || !pendingCovers.size);
-          const queue = useDefaults ? pendingDefaults : pendingCovers;
-          const id = queue.values().next().value!;
-          queue.delete(id);
-          ids.push(id);
-          preferDefaults = !useDefaults;
-        }
-        coverStartedAt = now();
-        const batchWaiters = ids.map((id) => {
-          const waiters = warmWaiters.get(id);
-          warmWaiters.delete(id);
-          return waiters;
-        });
-        const download = () => Promise.allSettled(ids.map((id) => downloadCover(id)));
-        backgroundWork = Promise.resolve()
-          .then(() => options.archive.withBackgroundReads?.(download) ?? download())
-          .then((results) => {
-            for (const [index, result] of results.entries()) {
-              if (result.status !== 'rejected' || closed) continue;
-              // fetchCover owns source failures. Preserve diagnostics for admission,
-              // subject/RPC failures before it enters that boundary; deleted subjects
-              // and caller cancellation are normal, not background I/O failures.
-              if (
-                result.reason instanceof PreviewError &&
-                ['preview_not_found', 'preview_cancelled'].includes(result.reason.code)
-              )
-                continue;
-              coverDiagnostics.record(
-                'cover_background_failed',
-                result.reason instanceof Error
-                  ? (result.reason.cause ?? result.reason)
-                  : result.reason,
-              );
-              failCover(ids[index], '', result.reason);
-            }
-            if (!coverIssues().length && !closed) coverSucceededAt = now();
-          })
-          .catch((error: unknown) => {
-            if (closed) return;
-            for (const id of ids) failCover(id, '', error);
-            coverDiagnostics.record('cover_background_failed', error);
-          })
-          .finally(() => {
-            for (const waiters of batchWaiters) for (const resolve of waiters ?? []) resolve();
-            backgroundWork = undefined;
-            schedule();
-          });
-      },
-      options.mediaBusy?.() ? 1000 : 20,
-    );
-    // Explicit synchronization callers own this work until their images settle.
-    if (!warmWaiters.size) backgroundTimer.unref();
-  };
+
   function openScreenshotStorage(): void {
     if (closed || !options.cacheRoot || !options.archive.snapshotUnit) return;
     screenshotRetryAt = Infinity;
@@ -1094,14 +962,6 @@ export function createPreviews(options: PreviewOptions): PreviewsPort {
       retryScreenshotStorage,
     );
   }
-  if (options.cacheRoot)
-    void preview
-      .warmCovers?.()
-      .catch((error) =>
-        console.warn(
-          'Cover startup warming failed',
-          error instanceof Error ? error.name : 'unknown',
-        ),
-      );
+
   return preview;
 }

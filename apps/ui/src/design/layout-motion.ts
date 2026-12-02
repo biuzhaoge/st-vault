@@ -39,6 +39,7 @@ export class LayoutMotion {
   private layer: HTMLElement | null = null;
   private known = new Set<string>();
   private scope = '';
+  constructor(private readonly mode: 'layout' | 'fade' = 'layout') {}
   update(root: HTMLElement, scope: string, selector = '[data-motion-key]', animate = true): void {
     if (typeof root.animate !== 'function') return;
     if (this.scope !== scope) {
@@ -151,19 +152,28 @@ export class LayoutMotion {
       const entry: Entry = { node, box, opacity };
       next.set(key, entry);
       const delta = first ? layoutDelta(first, box) : null;
-      const frames = delta
-        ? [
-            { ...delta, opacity: firstOpacity ?? opacity },
-            { translate: '0px 0px', scale: '1 1', opacity },
-          ]
-        : old && firstOpacity !== opacity
-          ? [{ opacity: firstOpacity }, { opacity }]
-          : !old && !this.known.has(key) && this.entries.size
+      const entering = !old && !this.known.has(key) && this.entries.size > 0;
+      const frames =
+        this.mode === 'fade'
+          ? entering || delta || (old && firstOpacity !== opacity)
             ? [
-                { opacity: 0, scale: '.96' },
-                { opacity, scale: '1' },
+                { opacity: entering ? 0 : (interrupted.get(key)?.opacity ?? opacity * 0.65) },
+                { opacity },
               ]
-            : null;
+            : null
+          : delta
+            ? [
+                { ...delta, opacity: firstOpacity ?? opacity },
+                { translate: '0px 0px', scale: '1 1', opacity },
+              ]
+            : old && firstOpacity !== opacity
+              ? [{ opacity: firstOpacity }, { opacity }]
+              : entering
+                ? [
+                    { opacity: 0, scale: '.96' },
+                    { opacity, scale: '1' },
+                  ]
+                : null;
       if (frames) pending.push({ entry, frames });
     }
     for (const { entry, frames } of pending) {
@@ -174,6 +184,7 @@ export class LayoutMotion {
     for (const [key, entry] of this.entries) {
       if (next.has(key)) continue;
       entry.animation?.cancel();
+      if (this.mode === 'fade') continue;
       if (
         root.dataset.virtualized === 'true' &&
         !exitWithinViewport(

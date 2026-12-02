@@ -6,7 +6,6 @@ import { createIngressHub, PublicStreamError } from '../ingest/index.js';
 import type { IngressHub, IngressLease, IngressSnapshot } from '../ingest/index.js';
 import { MediaBudget } from '../provider/media-budget.js';
 import { waitFor } from '../provider/http.js';
-import { ReservationQueue } from './reservation-queue.js';
 
 export class LiveError extends Error {
   constructor(
@@ -26,6 +25,7 @@ export interface LiveProxy {
     requestedId?: string,
   ): Promise<{ sessionId: string }>;
   progress?(owner: string, subjectId: string): LiveProgress | null;
+  progressBySubject?(owner: string): Record<string, LiveProgress>;
   subscribe?(listener: () => void): () => void;
   create(
     owner: string,
@@ -33,8 +33,14 @@ export interface LiveProxy {
     signal?: AbortSignal,
     previousSessionId?: string,
     reservationId?: string,
+    requestedId?: string,
   ): Promise<LivePlaybackResponse>;
-  manifest(owner: string, id: string, signal?: AbortSignal): Promise<string>;
+  manifest(
+    owner: string,
+    id: string,
+    signal?: AbortSignal,
+    urlFor?: (path: string) => string,
+  ): Promise<string>;
   media(
     owner: string,
     id: string,
@@ -51,11 +57,8 @@ export interface LiveProxyOptions extends LiveSourceOptions {
   provider: Pick<ProviderPort, 'status'>;
   ingress?: IngressHub;
   idleMs?: number;
-  maxSessions?: number;
   openTimeoutMs?: number;
   requestTimeoutMs?: number;
-  maxOwnerSessions?: number;
-  maxRequests?: number;
   openConcurrency?: number;
   manifestConcurrency?: number;
   mediaConcurrency?: number;
@@ -103,21 +106,9 @@ interface ActualTask {
 export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
   const now = options.now ?? Date.now,
     idleMs = options.idleMs ?? 90000,
-    maxSessions = options.maxSessions ?? 8,
-    maxOwnerSessions = options.maxOwnerSessions ?? 2,
-    maxRequests = options.maxRequests ?? 24,
     requestTimeoutMs = options.requestTimeoutMs ?? 30000,
     openTimeoutMs = options.openTimeoutMs ?? 180000;
   if (
-    !Number.isSafeInteger(maxSessions) ||
-    maxSessions < 1 ||
-    maxSessions > 1024 ||
-    !Number.isSafeInteger(maxOwnerSessions) ||
-    maxOwnerSessions < 1 ||
-    maxOwnerSessions > 1024 ||
-    !Number.isSafeInteger(maxRequests) ||
-    maxRequests < 1 ||
-    maxRequests > 4096 ||
     [idleMs, requestTimeoutMs, openTimeoutMs].some((value) => !Number.isFinite(value) || value < 1)
   )
     throw new Error('INVALID_LIVE_OPTIONS');
@@ -135,7 +126,6 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
     const value = ingress.progress?.(session.subjectId);
     if (value?.phase !== 'stopped' && value?.phase !== 'ended') return;
     for (const [key, item] of finalProgress) if (item.expires <= now()) finalProgress.delete(key);
-    if (finalProgress.size >= 32) finalProgress.delete(finalProgress.keys().next().value!);
     finalProgress.set(session.id, {
       owner: session.owner,
       subjectId: session.subjectId,
@@ -148,31 +138,18 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
     mediaBudget = new MediaBudget(options.mediaConcurrency ?? 2);
   let closed = false,
     closing: Promise<void> | undefined;
-  const ownerCounts = new Map<string, number>();
-  const available = (owner: string): boolean =>
-    sessions.size < maxSessions && (ownerCounts.get(owner) ?? 0) < maxOwnerSessions;
-  const reservations = new ReservationQueue<{ sessionId: string }>(
-    available,
-    maxRequests,
-    () => new LiveError('live_cancelled'),
-    () => new LiveError('live_busy'),
-  );
   const remove = (session: Session): void => {
     if (sessions.get(session.id) !== session) return;
     if (!session.reserved) remember(session);
     sessions.delete(session.id);
-    const remaining = ownerCounts.get(session.owner)! - 1;
-    if (remaining) ownerCounts.set(session.owner, remaining);
-    else ownerCounts.delete(session.owner);
     clearTimeout(session.timer);
     session.controller.abort();
     session.lease?.release();
     session.assets.clear();
     session.byUrl.clear();
-    if (!closed) reservations.released();
   };
-  const pendingById = new Map<string, { owner: string; controller: AbortController }>();
   const allocate = (owner: string, subjectId: string, id: string = randomUUID()): Session => {
+    if (sessions.has(id)) throw new LiveError('live_busy');
     const session: Session = {
       id,
       subjectId,
@@ -186,7 +163,6 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
       mediaSlots: new MediaBudget(2),
     };
     sessions.set(session.id, session);
-    ownerCounts.set(owner, (ownerCounts.get(owner) ?? 0) + 1);
     touch(session);
     return session;
   };
@@ -239,7 +215,6 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
   ): Promise<T> => {
     if (closed || session.controller.signal.aborted || signal?.aborted)
       throw new LiveError('live_cancelled');
-    if (jobs.size >= maxRequests) throw new LiveError('live_busy');
     const controller = new AbortController(),
       cancel = (): void => controller.abort();
     signal?.addEventListener('abort', cancel, { once: true });
@@ -317,19 +292,9 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
     return value;
   };
   return {
-    reserve: async (owner, subjectId, signal, previousSessionId, requestedId = randomUUID()) => {
-      if (pendingById.has(requestedId) || sessions.has(requestedId))
-        throw new LiveError('live_busy');
+    reserve: async (owner, subjectId, signal, previousSessionId, requestedId) => {
       prepare(owner, previousSessionId, signal);
-      const controller = new AbortController();
-      pendingById.set(requestedId, { owner, controller });
-      try {
-        return await reservations.wait(owner, AbortSignal.any([signal, controller.signal]), () => ({
-          sessionId: allocate(owner, subjectId, requestedId).id,
-        }));
-      } finally {
-        pendingById.delete(requestedId);
-      }
+      return Promise.resolve({ sessionId: allocate(owner, subjectId, requestedId).id });
     },
     progress: (owner, subjectId) =>
       [...sessions.values()].some(
@@ -339,8 +304,17 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
         : ([...finalProgress.values()].find(
             (item) => item.owner === owner && item.subjectId === subjectId && item.expires > now(),
           )?.value ?? null),
+    progressBySubject: (owner) => {
+      const result: Record<string, LiveProgress> = {};
+      for (const item of finalProgress.values())
+        if (item.owner === owner && item.expires > now()) result[item.subjectId] = item.value;
+      for (const session of sessions.values())
+        if (session.owner === owner)
+          result[session.subjectId] = ingress.progress?.(session.subjectId) ?? { phase: 'queued' };
+      return result;
+    },
     subscribe: (listener) => ingress.subscribe?.(listener) ?? (() => undefined),
-    create: async (owner, subjectId, signal, previousSessionId, reservationId) => {
+    create: async (owner, subjectId, signal, previousSessionId, reservationId, requestedId) => {
       prepare(owner, reservationId ? undefined : previousSessionId, signal);
       let session: Session;
       if (reservationId) {
@@ -354,9 +328,7 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
           throw new LiveError('live_not_found');
         session = reserved;
       } else {
-        // Older clients acquire and open in a single request.
-        if (!available(owner)) throw new LiveError('live_busy');
-        session = allocate(owner, subjectId);
+        session = allocate(owner, subjectId, requestedId);
       }
       session.reserved = false;
       for (const [key, item] of finalProgress)
@@ -401,7 +373,7 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
         throw error;
       }
     },
-    manifest: async (owner, id, signal) => {
+    manifest: async (owner, id, signal, urlFor = (path) => path) => {
       const session = owned(owner, id);
       return await run(session, manifests, requestTimeoutMs, signal, (abort) => {
         const source = load(session),
@@ -424,7 +396,7 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
           if (segment.discontinuity) lines.push('#EXT-X-DISCONTINUITY');
           if (segment.initUrl && segment.initUrl !== init) {
             const value = token(session, segment.initUrl, true);
-            lines.push(`#EXT-X-MAP:URI="/api/live/${id}/media/${value}.mp4"`);
+            lines.push(`#EXT-X-MAP:URI="${urlFor(`/api/live/${id}/media/${value}.mp4`)}"`);
             init = segment.initUrl;
           }
           if (segment.wallStartMs !== null)
@@ -432,7 +404,7 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
           const value = token(session, segment.address, false);
           lines.push(
             `#EXTINF:${segment.durationSeconds.toFixed(6)},`,
-            `/api/live/${id}/media/${value}.mp4`,
+            urlFor(`/api/live/${id}/media/${value}.mp4`),
           );
         }
         if (source.playlist.ended) lines.push('#EXT-X-ENDLIST');
@@ -469,18 +441,12 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
       );
     },
     destroy: async (owner, id) => {
-      const pending = pendingById.get(id);
-      if (pending?.owner === owner && !sessions.has(id)) {
-        pending.controller.abort();
-        return;
-      }
       const session = owned(owner, id, true);
       remove(session);
       finalProgress.delete(id);
       await drainSession(session);
     },
     destroyOwner: async (owner) => {
-      reservations.cancel(owner);
       const ownedSessions = new Set(
         [
           ...sessions.values(),
@@ -505,7 +471,6 @@ export function createLiveProxy(options: LiveProxyOptions): LiveProxy {
     close: () => {
       if (closing) return closing;
       closed = true;
-      reservations.cancel();
       for (const session of sessions.values()) remove(session);
       finalProgress.clear();
       for (const job of jobs) job.controller.abort();

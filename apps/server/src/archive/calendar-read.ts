@@ -14,6 +14,24 @@ export class CalendarRead {
   constructor(zone: string) {
     this.dates = new Intl.DateTimeFormat('en-CA', { timeZone: zone });
   }
+  visibleDays(ranges: MediaTimeRange[]): number {
+    let count = 0,
+      lastDay = -Infinity;
+    const ordinal = (ms: number) => {
+      const parts = this.dates.formatToParts(ms);
+      const part = (name: 'year' | 'month' | 'day') =>
+        Number(parts.find((p) => p.type === name)!.value);
+      return Date.UTC(part('year'), part('month') - 1, part('day')) / 86400000;
+    };
+    // Ranges are ordered and disjoint. Two retained slices can touch the same local date.
+    for (const { fromMs, toMs } of ranges) {
+      const first = ordinal(fromMs),
+        last = ordinal(toMs - 1);
+      count += Math.max(0, last - Math.max(first, lastDay + 1) + 1);
+      lastDay = last;
+    }
+    return count;
+  }
   invalidate(fromMs: number | null): void {
     const date = fromMs === null ? null : this.dates.format(fromMs);
     for (const key of this.flights.keys())

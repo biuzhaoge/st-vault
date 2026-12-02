@@ -1,6 +1,7 @@
 import { TZDateMini, tzOffset } from '@date-fns/tz';
 export const DAY_MS = 86400000;
 let timeZone = 'Asia/Shanghai';
+export const getTimeZone = (): string => timeZone;
 export function setTimeZone(value: string): void {
   // Validate before changing the shared calendar, never silently use the host zone.
   timeZone = new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
@@ -22,10 +23,8 @@ export function fromCivilTime(at: number): number {
     timeZone,
   ).getTime();
 }
-export const calendarSlot = (at: number): number => Math.floor(civilTime(at) / (DAY_MS / 2));
-export const slotTime = (slot: number): number => fromCivilTime(slot * (DAY_MS / 2));
-export const calendarSpan = (from: number, to: number): number =>
-  (calendarSlot(to) - calendarSlot(from)) * (DAY_MS / 2);
+export const calendarSlot = (at: number): number => Math.floor(civilTime(at) / DAY_MS);
+export const slotTime = (slot: number): number => fromCivilTime(slot * DAY_MS);
 export interface ViewWindow {
   fromMs: number;
   toMs: number;
@@ -51,5 +50,5 @@ export function intervalAtIndex<T>(
   return index;
 }
 export function dayStart(atMs: number): number {
-  return slotTime(Math.floor(calendarSlot(atMs) / 2) * 2);
+  return slotTime(calendarSlot(atMs));
 }

@@ -43,11 +43,11 @@ describe('durable bounded status history', () => {
   it('reads only the coarse tile touched by a one-minute patch and returns an authoritative empty row', async () => {
     const { archive } = await create();
     const read = () =>
-      archive.workbenchRows([id], 60000, 120000, 1, [], undefined, undefined, 7200000);
+      archive.workbenchRows([id], 60000, 120000, 1, [], undefined, undefined, 3600000);
     await vi.waitFor(
       async () => {
         const result = await read();
-        expect(result.stepMs).toBe(7200000);
+        expect(result.stepMs).toBe(3600000);
         expect(result.pendingTiles).toBe(0);
         expect(result.tileRows).toBeLessThanOrEqual(1);
         expect(result.rows[0].pendingRanges).toBeUndefined();

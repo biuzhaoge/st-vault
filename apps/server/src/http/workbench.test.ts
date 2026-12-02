@@ -120,15 +120,18 @@ describe('bounded batched workbench reads', () => {
       app = appFor(archive);
     try {
       const target = '/api/workbench?ids=stripchat:1&from=60000&to=120000&buckets=1';
-      expect((await app.inject(target + '&overview=1&stepMs=7200000')).statusCode).toBe(200);
-      expect(vi.mocked(archive.workbenchRows!).mock.calls[0].at(-1)).toBe(7200000);
+      for (const requested of [900000, 1800000, 3600000]) {
+        expect((await app.inject(target + '&overview=1&stepMs=' + requested)).statusCode).toBe(200);
+        expect(vi.mocked(archive.workbenchRows!).mock.calls.at(-1)?.at(-1)).toBe(requested);
+      }
+      expect((await app.inject(target + '&overview=1&stepMs=7200000')).statusCode).toBe(400);
       expect((await app.inject(target + '&overview=1&stepMs=60000')).statusCode).toBe(400);
       expect((await app.inject(target + '&stepMs=7200000')).statusCode).toBe(400);
     } finally {
       await app.close();
     }
   });
-  it('keeps status totals on half-day boundaries for reusable directory blocks', async () => {
+  it('compacts status within each full day for reusable directory blocks', async () => {
     const half = 12 * 3600000;
     const app = appFor({
       ...basic(),
@@ -145,8 +148,8 @@ describe('bounded batched workbench reads', () => {
               status: {
                 subjectId: id,
                 fromMs: 0,
-                toMs: 2 * half,
-                buckets: [0, half].map((fromMs) => ({
+                toMs: 4 * half,
+                buckets: [0, half, 2 * half, 3 * half].map((fromMs) => ({
                   fromMs,
                   toMs: fromMs + half,
                   durationsMs: { UNKNOWN: 0, PUBLIC: half, PRIVATE: 0, OFFLINE: 0 },
@@ -158,7 +161,7 @@ describe('bounded batched workbench reads', () => {
     });
     try {
       const response = await app.inject(
-        '/api/workbench?ids=stripchat:1&from=0&to=' + 2 * half + '&buckets=144&overview=1',
+        '/api/workbench?ids=stripchat:1&from=0&to=' + 4 * half + '&buckets=144&overview=1',
       );
       expect(response.statusCode).toBe(200);
       expect(

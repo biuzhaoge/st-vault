@@ -26,16 +26,18 @@ export function aborted(signal?: AbortSignal): void {
 
 /** Cancellation also bounds injected asynchronous key lookups that ignore their signal. */
 export async function waitFor<T>(value: T | PromiseLike<T>, signal?: AbortSignal): Promise<T> {
-  aborted(signal);
-  let cancel: (() => void) | undefined;
+  if (!signal) return value;
+  let cancel!: () => void;
   const stopped = new Promise<never>((_resolve, reject) => {
     cancel = (): void => reject(new ProviderError('cancelled'));
-    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) cancel();
+    else signal.addEventListener('abort', cancel, { once: true });
   });
   try {
-    return await Promise.race([Promise.resolve(value), stopped]);
+    // The work has already started. Observe its settlement even if cancellation won before entry.
+    return await Promise.race([stopped, value]);
   } finally {
-    if (cancel) signal?.removeEventListener('abort', cancel);
+    signal.removeEventListener('abort', cancel);
   }
 }
 

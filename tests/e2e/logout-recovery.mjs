@@ -26,7 +26,14 @@ try {
   const logout = page.getByRole('button', { name: '退出', exact: true });
   const retry = page.getByRole('button', { name: '重试退出', exact: true });
   const isAuthenticated = () =>
-    page.evaluate(async () => (await (await fetch('/api/session')).json()).authenticated);
+    page.evaluate(
+      async () =>
+        (
+          await (
+            await fetch('/api/session', { headers: { 'x-stv-client': history.state.stvClient } })
+          ).json()
+        ).authenticated,
+    );
   await pin.fill('012345');
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await logout.waitFor();

@@ -7,7 +7,13 @@ export function ciScope({ event, branch, published, files }) {
   if (event === 'workflow_dispatch' || (event === 'push' && branch === 'main' && !published))
     return 'full';
   if (!files.length) return 'full';
-  return files.every((name) => /^README(?:\.[\w-]+)?\.md$|^docs\//.test(name)) ? 'docs' : 'smoke';
+  const documentationOnly = files.every(
+    (name) =>
+      name === 'AGENTS.md' ||
+      name === '.github/pull_request_template.md' ||
+      /^README(?:\.[\w-]+)?\.md$|^docs\//.test(name),
+  );
+  return documentationOnly ? 'docs' : 'smoke';
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

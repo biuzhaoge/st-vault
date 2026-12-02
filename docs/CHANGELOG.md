@@ -1,5 +1,19 @@
 # 更新日志 · Changelog
 
+## 0.3.6
+
+### 中文
+
+- 时间线按整天浏览，使用 15 分钟、30 分钟和 1 小时摘要。旧库自动迁移，进度可在状态面板查看。删除录像后，对应区间立即更新。
+- 监控墙可同时观看在线主播。新标签页或设备接管工作台时，旧端停止观看，后台录制和截图继续运行。
+- 调整账户、筛选和截图工具栏的留白，改善中英文对齐与触屏操作。
+
+### English
+
+- Browse the timeline in whole days using 15-minute, 30-minute and hourly summaries. Existing libraries migrate automatically and report progress in the status panel. Deletions update the affected intervals immediately.
+- The monitor wall can show all online broadcasters. Opening a new workspace tab or taking over from another device ends viewing on the previous client while background recording and screenshots continue.
+- Account controls, filters and screenshot actions have more room around their labels, with balanced alignment in both languages.
+
 ## 0.3.5
 
 ### 中文

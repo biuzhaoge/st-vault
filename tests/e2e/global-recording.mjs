@@ -29,7 +29,7 @@ try {
   const importStatus = await page.evaluate(async () => {
     const response = await fetch('/api/account-sync', {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-stv-client': history.state.stvClient },
       body: JSON.stringify({
         cookiesText: 'fixture=global-recording',
         origin: 'https://stripchat.com',
@@ -40,14 +40,16 @@ try {
   assert.equal(importStatus, 200, 'The account sync adds the newly followed subject');
   const readImportedSubject = () =>
     page.evaluate(async (id) => {
-      const rows = await (await fetch('/api/subjects')).json();
+      const rows = await (
+        await fetch('/api/subjects', { headers: { 'x-stv-client': history.state.stvClient } })
+      ).json();
       return rows.find((row) => row.id === id);
     }, newSubject.id);
   assert.equal((await readImportedSubject())?.autoRecord, true);
   const updated = await page.evaluate(async (id) => {
     const response = await fetch(`/api/subjects/${encodeURIComponent(id)}/policy`, {
       method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-stv-client': history.state.stvClient },
       body: JSON.stringify({ autoRecord: false }),
     });
     window.dispatchEvent(new CustomEvent('stv-sync', { detail: ['subjects', 'system'] }));
@@ -65,7 +67,9 @@ try {
       document.querySelector('.global-recording-settings button')?.getAttribute('aria-checked') ===
         'false' && !document.querySelector('.global-recording-settings button').disabled,
   );
-  const rows = await page.evaluate(async () => (await fetch('/api/subjects')).json());
+  const rows = await page.evaluate(async () =>
+    (await fetch('/api/subjects', { headers: { 'x-stv-client': history.state.stvClient } })).json(),
+  );
   assert.ok(rows.every((row) => !row.autoRecord));
   assert.deepEqual(errors, []);
   console.log(

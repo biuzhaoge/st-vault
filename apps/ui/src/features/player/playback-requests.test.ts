@@ -2,6 +2,7 @@ import type { PlaybackResponse, Subject } from '@st-vault/api-schema';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiError, request } from '../../shared/lib/api';
 import { openArchiveSource, openLiveSource, prepareArchiveContinuation } from './playback-requests';
+import { releaseLive } from './live-session';
 
 vi.mock(import('../../shared/lib/api'), async (original) => ({
   ...(await original()),
@@ -27,64 +28,61 @@ beforeEach(() => {
   read.mockResolvedValue({});
 });
 
-it('shares a single reservation request across waiting consumers and cancels a queued intent locally', async () => {
-  let grant!: (id: { sessionId: string }) => void;
-  read.mockImplementation((path) =>
-    path.endsWith('/live-reservation')
-      ? new Promise((resolve) => {
-          grant = resolve;
-        })
-      : Promise.resolve({}),
+it('starts three opens in parallel, skips a cancelled waiter and serves the remaining rooms in arrival order', async () => {
+  const pending: (() => void)[] = [];
+  read.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        pending.push(() => resolve({}));
+      }),
   );
   const cancelled = new AbortController();
-  const first = openLiveSource(subject, signal, 'previous');
-  const second = openLiveSource(subject, cancelled.signal);
-  const third = openLiveSource(subject, signal);
-  const withdrawn = expect(second).rejects.toMatchObject({ name: 'AbortError' });
-  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
-  cancelled.abort();
-  await withdrawn;
+  const controllers = Array.from({ length: 6 }, (_, index) =>
+    index === 3 ? cancelled.signal : signal,
+  );
+  const attempts = controllers.map((scope, index) =>
+    openLiveSource({ ...subject, id: String(index) }, scope, index === 0 ? 'previous' : undefined),
+  );
+  const withdrawn = expect(attempts[3]).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
   const headers = new Headers(read.mock.calls[0][1]?.headers);
   expect(headers.get('x-stv-replace-live')).toBe('previous');
-  expect(headers.get('x-stv-live-reservation')).toMatch(/^[a-f0-9-]{36}$/);
-  grant({ sessionId: 'first' });
-  await first;
-  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
-  grant({ sessionId: 'third' });
-  await third;
-  expect(
-    read.mock.calls.filter(([path]) => path.endsWith('/live')).map(([, init]) => init?.headers),
-  ).toEqual([{ 'x-stv-live-reservation': 'first' }, { 'x-stv-live-reservation': 'third' }]);
+  expect(headers.get('x-stv-live-id')).toMatch(/^[a-f0-9-]{36}$/);
+  cancelled.abort();
+  await withdrawn;
+  pending.shift()!();
+  await attempts[0];
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(4));
+  pending.shift()!();
+  await attempts[1];
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(5));
+  pending.splice(0).forEach((complete) => complete());
+  await Promise.allSettled(attempts);
+  expect(read.mock.calls.map(([url]) => url)).toEqual(
+    [0, 1, 2, 4, 5].map((id) => `/api/subjects/${id}/live`),
+  );
 });
 
-it('releases the client-known slot when its grant response is lost', async () => {
+it('releases the client-known lease when its opening response is lost', async () => {
   read.mockRejectedValueOnce(new TypeError('response lost'));
   await expect(openLiveSource(subject, signal)).rejects.toThrow('response lost');
-  const headers = new Headers(read.mock.calls[0][1]?.headers);
-  const id = headers.get('x-stv-live-reservation');
+  const id = new Headers(read.mock.calls[0][1]?.headers).get('x-stv-live-id');
   expect(id).toMatch(/^[a-f0-9-]{36}$/);
   expect(read.mock.calls[1][0]).toBe(`/api/live/${id}`);
   expect(read.mock.calls[1][1]?.method).toBe('DELETE');
 });
-it('releases a replaced lease even when another page consumer is waiting for that slot', async () => {
-  let grant!: (value: { sessionId: string }) => void;
-  read.mockImplementation((path, init) => {
-    if (path === '/api/live/previous' && init?.method === 'DELETE') grant({ sessionId: 'first' });
-    if (path.endsWith('/live-reservation') && !grant)
-      return new Promise((resolve) => {
-        grant = resolve;
-      });
-    return Promise.resolve({ sessionId: 'replacement' });
-  });
-  const first = openLiveSource(subject, signal);
-  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
-  const replacement = openLiveSource(subject, signal, 'previous');
-  await Promise.all([first, replacement]);
-  expect(
-    read.mock.calls.some(
-      ([path, init]) => path === '/api/live/previous' && init?.method === 'DELETE',
-    ),
-  ).toBe(true);
+it('does not release an existing lease when the server explicitly rejects the request', async () => {
+  read.mockRejectedValueOnce(new ApiError('live_busy', 429));
+  await expect(openLiveSource(subject, signal)).rejects.toMatchObject({ status: 429 });
+  expect(read).toHaveBeenCalledOnce();
+});
+it('combines simultaneous viewer releases into bounded requests while preserving exit delivery', async () => {
+  const ids = Array.from({ length: 69 }, (_, i) => `session-${i}`);
+  await Promise.all(ids.map((id, i) => releaseLive(id, i === 0)));
+  expect(read.mock.calls.map(([path]) => path)).toEqual(['/api/live/close', '/api/live/close']);
+  expect(sentBody(0)).toEqual({ sessionIds: ids.slice(0, 64) });
+  expect(sentBody(1)).toEqual({ sessionIds: ids.slice(64) });
+  expect(read.mock.calls.map(([, options]) => options?.keepalive)).toEqual([true, false]);
 });
 it('retains the explicit unit and recovery gap policy for a deleted archive target', async () => {
   const reopened = await openArchiveSource(subject, 490, range, signal, {

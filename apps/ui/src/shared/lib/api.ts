@@ -1,4 +1,5 @@
 import { tr } from './i18n';
+import { clientId, clientSignal, endClient, localApiUrl } from './workspace-client';
 export class ApiError extends Error {
   readonly notBeforeMs: number;
   constructor(
@@ -33,9 +34,17 @@ export class MutationOutcomeUnknown extends Error {
 
 interface RequestOptions extends RequestInit {
   retryReads?: boolean;
-  /** Rebuildable playback leases retain their transport errors for bounded retries. */
-  operation?: 'mutation' | 'session' | 'reservation';
+  /** Rebuildable sessions retain transport errors for bounded retries. */
+  operation?: 'mutation' | 'session';
 }
+const authRoutes = new Set([
+  '/api/session',
+  '/api/session/claim',
+  '/api/login',
+  '/api/logout',
+  '/api/setup',
+  '/api/setup/session',
+]);
 function waitForRetry(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const finish = (): void => {
@@ -55,24 +64,30 @@ export async function request<T>(path: string, init?: RequestOptions): Promise<T
   const { operation = 'mutation', retryReads = true, ...options } = init ?? {};
   const read = ['GET', 'HEAD'].includes(init?.method?.toUpperCase() ?? 'GET');
   if (init?.signal?.aborted) throw init.signal.reason;
+  const api = localApiUrl(path);
+  const lifetime = clientSignal();
+  // Login and read-only session checks must still work from a displaced tab.
+  const owner = api && !authRoutes.has(api.pathname) ? lifetime : undefined;
+  if (owner?.aborted) throw owner.reason;
+  const headers = new Headers(options.headers);
+  if (api) headers.set('x-stv-client', clientId());
   const controller = new AbortController();
   const cancel = (): void => controller.abort(init?.signal?.reason);
+  const leave = (): void => controller.abort(owner?.reason);
+  owner?.addEventListener('abort', leave, { once: true });
   init?.signal?.addEventListener('abort', cancel, { once: true });
   if (init?.signal?.aborted) cancel();
-  // A viewer can legitimately wait for capacity until another viewer leaves.
-  const deadline =
-    operation === 'reservation'
-      ? undefined
-      : setTimeout(
-          () => controller.abort(new DOMException('Request timed out', 'TimeoutError')),
-          read ? 15000 : 30000,
-        );
+  const deadline = setTimeout(
+    () => controller.abort(new DOMException('Request timed out', 'TimeoutError')),
+    read ? 15000 : 30000,
+  );
   let notBeforeMs = 0;
   try {
     for (let attempt = 0; ; attempt++) {
       try {
         const response = await fetch(path, {
           ...options,
+          headers,
           signal: controller.signal,
           credentials: 'same-origin',
         });
@@ -85,6 +100,10 @@ export async function request<T>(path: string, init?: RequestOptions): Promise<T
             reason = typeof body.reason === 'string' ? body.reason : undefined;
           } catch {
             /* Keep a bounded public status message. */
+          }
+          if (response.status === 401 && api && lifetime === clientSignal()) {
+            if (message === 'session_replaced') endClient('replaced');
+            else if (owner) endClient('expired');
           }
           const retry = response.headers.get('retry-after');
           const retryAfterMs =
@@ -126,6 +145,7 @@ export async function request<T>(path: string, init?: RequestOptions): Promise<T
     throw error;
   } finally {
     clearTimeout(deadline);
+    owner?.removeEventListener('abort', leave);
     init?.signal?.removeEventListener('abort', cancel);
   }
 }

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { startFixture } from './support/fixture.mjs';
+import { activeRequest } from './support/active-client.mjs';
 
 process.env.TZ = 'Asia/Shanghai';
 let releaseDeletion;
@@ -42,7 +43,7 @@ try {
 
   const statusPath = `/api/subjects/${encodeURIComponent(subjectId)}/status-history?from=${right - day}&to=${right}&buckets=1`;
   const read = async (path) => {
-    const response = await page.request.get(origin + path);
+    const response = await activeRequest(page, 'GET', path);
     assert.equal(response.status(), 200);
     return response.json();
   };
@@ -57,14 +58,13 @@ try {
 
   const lane = page.locator(`[data-subject-id="${subjectId}"] .track-lane`);
   const grip = page.getByRole('slider', { name: '平移视窗', exact: true });
-  await page.getByRole('button', { name: '前12小时', exact: true }).waitFor();
+  await page.getByRole('button', { name: '前一天', exact: true }).waitFor();
   await grip.press('Home');
   await page.waitForFunction(
     (left) => Number(document.querySelector('.track-lane')?.dataset.from) === left,
     left,
   );
   const end = page.getByRole('slider', { name: '视窗终点', exact: true });
-  await end.press('ArrowRight');
   await end.press('ArrowRight');
   await page.waitForFunction(
     (right) => Number(document.querySelector('.track-lane')?.dataset.to) === right + 86400000,
@@ -81,8 +81,8 @@ try {
   ]);
   assert.equal(await page.locator('.view-position-span').textContent(), '2天');
   await page.waitForFunction((to) => {
-    const key = Object.keys(localStorage).find((value) => value.endsWith(':view'));
-    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+    const key = Object.keys(sessionStorage).find((value) => value.endsWith(':view'));
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null');
     return saved?.viewToMs === to && saved?.durationMs === 2 * 86400000;
   }, right + day);
   await page.reload();
@@ -104,8 +104,10 @@ try {
   assert(
     workbench.rows[0].status.buckets.every(({ fromMs, toMs }) => toMs <= gap || fromMs >= right),
   );
-  const tooWide = await page.request.get(
-    `${origin}/api/workbench?ids=${encodeURIComponent(subjectId)}&from=${left - 9 * day}&to=${right + day}&buckets=48`,
+  const tooWide = await activeRequest(
+    page,
+    'GET',
+    `/api/workbench?ids=${encodeURIComponent(subjectId)}&from=${left - 9 * day}&to=${right + day}&buckets=48`,
   );
   assert.equal(tooWide.status(), 400);
 
@@ -142,7 +144,9 @@ try {
   const beforeDeletion = await rightPublicMs();
   assert(beforeDeletion > 0);
   const commandId = randomUUID();
-  const deletion = await page.request.post(
+  const deletion = await activeRequest(
+    page,
+    'POST',
     `${origin}/api/subjects/${encodeURIComponent(subjectId)}/deletion-intents`,
     {
       headers: { origin },

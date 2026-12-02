@@ -8,7 +8,12 @@ import { checkMarkdown, checkRepository, checkSourceBoundaries } from './check-r
 async function fixture(files, run) {
   const root = await mkdtemp(path.join(tmpdir(), 'stv-repository-'));
   try {
-    for (const [name, value] of Object.entries(files)) {
+    const project = {
+      'package.json': '{"version":"1.2.3"}',
+      'docs/CHANGELOG.md': '## 1.2.3\r\n\r\nRelease notes\r\n',
+      ...files,
+    };
+    for (const [name, value] of Object.entries(project)) {
       await mkdir(path.dirname(path.join(root, name)), { recursive: true });
       await writeFile(path.join(root, name), value);
     }
@@ -35,6 +40,33 @@ test('rejects broken and machine-specific documentation links', async () => {
 test('includes the English root guide in repository link checks', async () => {
   await fixture({ 'README.en.md': '[guide](missing.md)' }, (root) => {
     assert.deepEqual(checkRepository(root), ['README.en.md: broken link missing.md']);
+  });
+});
+
+test('checks maintenance entry points and the PR template in the docs profile', async () => {
+  await fixture(
+    {
+      'AGENTS.md': '[guide](missing.md)',
+      '.github/pull_request_template.md': '[guide](../missing.md)',
+    },
+    (root) => {
+      assert.deepEqual(checkRepository(root, true).sort(), [
+        '.github/pull_request_template.md: broken link ../missing.md',
+        'AGENTS.md: broken link missing.md',
+      ]);
+    },
+  );
+});
+
+test('all verification profiles reject missing release notes for the manifest version', async () => {
+  await fixture({ 'docs/CHANGELOG.md': '## 1.2.2\n\nPrevious version' }, (root) => {
+    for (const docsOnly of [true, false]) {
+      assert(
+        checkRepository(root, docsOnly).some((failure) =>
+          failure.includes('No release notes for v1.2.3'),
+        ),
+      );
+    }
   });
 });
 

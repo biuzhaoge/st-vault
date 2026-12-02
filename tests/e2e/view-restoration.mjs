@@ -25,42 +25,60 @@ try {
         toMs: Number(node.dataset.to),
       }));
   const initial = await readView();
-  await page.getByRole('slider', { name: '视窗起点', exact: true }).press('ArrowRight');
-  const afternoon = { fromMs: initial.fromMs + 12 * 3600000, toMs: initial.toMs };
-  assert.deepEqual(await readView(), afternoon);
+  await page.getByRole('slider', { name: '视窗起点', exact: true }).press('ArrowLeft');
+  const expanded = { fromMs: initial.fromMs - 86400000, toMs: initial.toMs };
+  assert.deepEqual(await readView(), expanded);
   await page.waitForFunction(({ fromMs, toMs }) => {
-    const key = Object.keys(localStorage).find((key) => key.endsWith(':view'));
-    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+    const key = Object.keys(sessionStorage).find((key) => key.endsWith(':view'));
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null');
     return saved?.durationMs === toMs - fromMs && saved?.viewToMs === toMs;
-  }, afternoon);
+  }, expanded);
   await page.reload();
   await page.locator('.track-row').first().waitFor();
-  assert.deepEqual(
-    await readView(),
-    afternoon,
-    'Reload must retain today PM instead of using the default day span',
-  );
+  assert.deepEqual(await readView(), expanded, 'Reload must retain a two-day span');
   await page.waitForTimeout(350);
   assert.deepEqual(
     await readView(),
-    afternoon,
+    expanded,
     'The display clock must not overwrite the restored view',
   );
   // Change both span and position, then reload before the debounced save.
   await page.getByRole('slider', { name: '视窗起点', exact: true }).press('ArrowLeft');
   await page.getByRole('slider', { name: '视窗起点', exact: true }).press('ArrowLeft');
-  await page.getByRole('button', { name: '前12小时', exact: true }).click();
+  await page.getByRole('button', { name: '前一天', exact: true }).click();
   const historical = await readView();
-  assert.equal(historical.toMs - historical.fromMs, 36 * 3600000);
+  assert.equal(historical.toMs - historical.fromMs, 4 * 86400000);
   await page.reload();
   await page.locator('.track-row').first().waitFor();
   assert.deepEqual(
     await readView(),
     historical,
-    'Pagehide must preserve half-day position and odd half-day spans',
+    'Pagehide must preserve calendar position and whole-day spans',
+  );
+  await page.addInitScript(
+    ({ end }) => {
+      const key = Object.keys(sessionStorage).find((k) => k.endsWith(':view'));
+      if (key)
+        sessionStorage.setItem(
+          key,
+          JSON.stringify({
+            ...JSON.parse(sessionStorage.getItem(key)),
+            durationMs: 1.5 * 86400000,
+            viewToMs: end - 43200000,
+          }),
+        );
+    },
+    { end: historical.toMs },
+  );
+  await page.reload();
+  await page.locator('.track-row').first().waitFor();
+  assert.deepEqual(
+    await readView(),
+    { fromMs: historical.toMs - 2 * 86400000, toMs: historical.toMs },
+    'A saved one-and-a-half-day view ending at noon expands to two whole dates',
   );
   console.log(
-    '[qa] Afternoon restoration, display-clock stability and immediate historical reload passed',
+    '[qa] Two-day restoration, display-clock stability and immediate historical reload passed',
   );
 } finally {
   await browser?.close();

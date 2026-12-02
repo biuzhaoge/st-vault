@@ -5,7 +5,7 @@ it('keeps immediate controls outside the numeric settings form and saves only th
   const html = renderToStaticMarkup(
     <RuntimeSettingsForm
       settings={{ pollMs: 5000, retentionDays: 7, minFreeBytes: 2147483648 }}
-      onSaved={() => Promise.resolve()}
+      onSaved={() => undefined}
       recording={
         <button type="button" data-immediate="recording">
           Record

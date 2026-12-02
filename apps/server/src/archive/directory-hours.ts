@@ -1,10 +1,12 @@
-import type { DirectoryStepMs, MediaTimeRange } from '@st-vault/api-schema';
+import type { BackgroundTask, DirectoryStepMs, MediaTimeRange } from '@st-vault/api-schema';
 import type { SqlDatabase } from '../database/sql.js';
 import type { createCoverageReader } from './coverage-reader.js';
 import { initializeDirectoryHourSchema } from './directory-hour-schema.js';
 import { readStatusHistory } from './status-history.js';
+import { readUnitFootprints, type FootprintWindow } from './unit-footprints.js';
 
 const HOUR = 3600000;
+const HALF = 1800000;
 const GROUP = 48;
 const stores = new WeakMap<SqlDatabase, DirectoryHours>();
 interface HourKey {
@@ -28,6 +30,7 @@ export async function readDirectoryTiles(
   ids: readonly string[],
   ranges: readonly MediaTimeRange[],
   stepMs: DirectoryStepMs,
+  footprintIds: readonly string[] = [],
 ) {
   const subjects = await db
     .prepare(
@@ -44,7 +47,9 @@ export async function readDirectoryTiles(
       `WITH windows AS MATERIALIZED (
     SELECT DISTINCT generate_series(r."fromMs"/$3::bigint*$3,(r."toMs"-1)/$3*$3,$3) AS start
     FROM jsonb_to_recordset($1::jsonb) r("fromMs" bigint,"toMs" bigint)
-  ) SELECT s.id AS subject,w.start,t.ready,t.cells,h.legacy,h.built
+  ) SELECT s.id AS subject,w.start,t.ready,t.cells,h.legacy,h.built,
+    CASE WHEN t.ready IS NULL AND $3=1800000 THEN EXISTS(SELECT 1 FROM directory_tiles q
+      WHERE q.subject=s.id AND q.step=900000 AND q.start>=w.start AND q.start<w.start+$3) ELSE false END AS missing_half
     FROM jsonb_array_elements_text($2::jsonb) s(id) CROSS JOIN windows w
     LEFT JOIN LATERAL (SELECT ready,cells FROM directory_tiles
       WHERE subject=s.id AND step=$3 AND start=w.start LIMIT 1) t ON true
@@ -60,24 +65,34 @@ export async function readDirectoryTiles(
       ready: number | null;
       cells: StoredQuarter[] | null;
       legacy: boolean;
+      missing_half: boolean;
       built: boolean;
     }>(JSON.stringify(ranges), JSON.stringify(ids), stepMs);
   const bySubject = new Map(subjects.map((s) => [s.id, s]));
   const tiles: { subject: string; start: number; cell: DirectoryQuarter }[] = [];
   const pending: { subject: string; start: number; published?: true }[] = [];
   const requests = new Map<string, HourKey>();
+  const visibilityChanges = new Map<string, MediaTimeRange[]>();
   for (const row of records) {
     const subj = bySubject.get(row.subject);
     if (!subj) continue;
+    if (row.ready === 4) {
+      const runs = visibilityChanges.get(row.subject) ?? [];
+      const last = runs.at(-1);
+      if (last?.toMs === row.start) last.toMs += stepMs;
+      else runs.push({ fromMs: row.start, toMs: row.start + stepMs });
+      visibilityChanges.set(row.subject, runs);
+    }
     if (row.ready === 2 || row.ready === 3) {
       if (row.cells?.length)
         tiles.push({ subject: row.subject, start: row.start, cell: unpack(row.cells)[0] });
       if (row.ready === 2) continue;
     }
-    if (row.ready === null && row.built) continue;
+    if (row.ready === null && row.built && !row.missing_half) continue;
     if (
       row.ready === null &&
       !row.legacy &&
+      !row.missing_half &&
       subj.frontier !== null &&
       (subj.frontier === -1 || row.start + stepMs <= subj.frontier)
     )
@@ -91,8 +106,36 @@ export async function readDirectoryTiles(
       requests.set(keyOf(row.subject, hour), { subject: row.subject, hour });
   }
   stores.get(db)?.request([...requests.values()]);
+  const windows: FootprintWindow[] = [];
+  for (const { id } of subjects) {
+    const changed = visibilityChanges.get(id) ?? [];
+    const requested = footprintIds.includes(id);
+    if (!requested && !changed.length) continue;
+    for (const range of ranges) {
+      // Keep disconnected calendar windows separate, even inside the same tile.
+      for (const run of requested ? [range] : changed) {
+        const fromMs = Math.max(range.fromMs, run.fromMs),
+          toMs = Math.min(range.toMs, run.toMs);
+        if (fromMs < toMs)
+          windows.push({
+            subject: id,
+            fromMs,
+            toMs,
+            budget: 4 * Math.ceil((toMs - fromMs) / stepMs),
+          });
+      }
+    }
+  }
+  const footprints = windows.length ? await readUnitFootprints(db, windows, 'visible') : undefined;
   return {
-    subjects: subjects.map(({ id, unlocatedCount }) => ({ id, unlocatedCount })),
+    subjects: subjects.map(({ id, unlocatedCount, revision }) => {
+      const ranges = footprints?.get(id);
+      return {
+        id,
+        unlocatedCount,
+        ...(ranges && { visibleUnitRanges: ranges.map((range) => ({ ...range, revision })) }),
+      };
+    }),
     revision: subjects[0]?.revision ?? 0,
     stepMs,
     tiles,
@@ -110,6 +153,10 @@ export class DirectoryHours {
   private probedAt = 0;
   private changedWhileRunning = false;
   private migrateAfter = 0;
+  private migrationAttempt: number | null = null;
+  private migrationSuccess: number | null = null;
+  private migrationError = false;
+  private lastMigrationTurn = 0;
   constructor(
     private readonly db: SqlDatabase,
     private readonly coverage: ReturnType<typeof createCoverageReader>,
@@ -117,6 +164,36 @@ export class DirectoryHours {
   async initialize(): Promise<void> {
     await this.db.transaction(() => initializeDirectoryHourSchema(this.db));
     stores.set(this.db, this);
+  }
+  async migrationStatus(): Promise<BackgroundTask> {
+    const counts = await this.db
+      .prepare(
+        `SELECT count(*) AS total,count(*) FILTER(WHERE done) AS processed
+      FROM directory_migration WHERE subject<>''`,
+      )
+      .get<{ total: number; processed: number }>();
+    const total = counts?.total ?? 0,
+      processed = counts?.processed ?? 0,
+      pending = total - processed;
+    return {
+      id: 'timeline-index-migration',
+      group: 'processing',
+      total,
+      processed,
+      pending,
+      state: !pending
+        ? 'idle'
+        : this.migrationError
+          ? 'retrying'
+          : this.busy?.()
+            ? 'paused'
+            : this.migrationAttempt === null
+              ? 'waiting'
+              : 'running',
+      lastRunAtMs: this.migrationAttempt,
+      lastSuccessAtMs: this.migrationSuccess,
+      error: pending && this.migrationError ? 'timeline_index_migration_failed' : null,
+    };
   }
   start(busy: () => boolean): void {
     this.busy = busy;
@@ -193,12 +270,11 @@ export class DirectoryHours {
     await this.build(first.subject, first.hour, last + HOUR);
     return true;
   }
-  private async build(subject: string, from: number, to: number): Promise<void> {
+  private async build(subject: string, from: number, to: number, force = false): Promise<void> {
     const db = this.db,
-      q = 900000,
-      pair = 2 * HOUR;
-    from = Math.floor(from / pair) * pair;
-    to = Math.ceil(to / pair) * pair;
+      q = 900000;
+    from = floorHour(from);
+    to = Math.ceil(to / HOUR) * HOUR;
     const claimed = await db.transaction(async () => {
       await db
         .prepare('SELECT pg_advisory_xact_lock(hashtextextended(?::text,864034))')
@@ -209,9 +285,18 @@ export class DirectoryHours {
         SELECT s.id,start,CASE WHEN p.next_hour=-1 OR start+3600000<=p.next_hour THEN 9 ELSE 1 END
         FROM subjects s LEFT JOIN directory_hour_progress p ON p.subject=s.id
         CROSS JOIN generate_series(?::bigint,?::bigint-1,3600000) start WHERE s.id=?
-        ON CONFLICT(subject,hour) DO UPDATE SET ready=CASE WHEN h.ready IN(8,9) THEN 9 ELSE 1 END WHERE h.ready<>7 RETURNING hour,cells,ready`,
+        ON CONFLICT(subject,hour) DO UPDATE SET ready=CASE WHEN h.ready IN(7,8,9) THEN 9 ELSE 1 END
+        WHERE h.ready<>7 OR ?::boolean OR EXISTS(SELECT 1 FROM directory_tiles child
+          WHERE child.subject=h.subject AND child.step=900000 AND child.start>=h.hour AND child.start<h.hour+3600000
+          AND NOT EXISTS(SELECT 1 FROM directory_tiles parent WHERE parent.subject=h.subject AND parent.step=1800000
+            AND parent.start=child.start/1800000*1800000)) RETURNING hour,cells,ready`,
         )
-        .all<{ hour: number; cells: StoredQuarter[] | null; ready: number }>(from, to, subject);
+        .all<{ hour: number; cells: StoredQuarter[] | null; ready: number }>(
+          from,
+          to,
+          subject,
+          String(force),
+        );
     });
     if (!claimed.length) return;
     interface Tile {
@@ -323,7 +408,7 @@ export class DirectoryHours {
         q,
         result.filter((r) => accepted.has(floorHour(r.start))),
       );
-      const parents = new Set([...accepted].map((h) => Math.floor(h / pair) * pair));
+      const halves = [...accepted].flatMap((h) => [h, h + HALF]);
       const parts = await db
         .prepare(
           `SELECT start,cells,ready FROM directory_tiles WHERE subject=? AND step=900000
@@ -342,9 +427,9 @@ export class DirectoryHours {
             .all<{ hour: number }>(subject, from, to)
         ).map((r) => r.hour),
       );
-      for (const step of [HOUR, pair]) {
+      for (const step of [HALF, HOUR]) {
         const output: Tile[] = [];
-        for (const parent of step === HOUR ? accepted : parents) {
+        for (const parent of step === HOUR ? accepted : halves) {
           const cells: DirectoryQuarter[] = [];
           for (let at = parent; at < parent + step; at += q) {
             const c = children.get(at);
@@ -359,13 +444,88 @@ export class DirectoryHours {
       // histories sparse on disk as well as on the wire.
       await db
         .prepare(
-          "DELETE FROM directory_tiles WHERE subject=? AND start>=? AND start<? AND ready=2 AND cells='[]'::jsonb",
+          "DELETE FROM directory_tiles WHERE subject=? AND start>=? AND start<? AND step IN(900000,1800000,3600000) AND ready=2 AND cells='[]'::jsonb",
         )
         .run(subject, from, to);
     });
   }
   private lastDirtySubject = '';
+  private async migrateLayout(): Promise<boolean> {
+    const job = await this.db
+      .prepare(
+        `SELECT m.subject,m.cursor_hour,m.fence
+      FROM directory_migration m LEFT JOIN directory_hour_progress p ON p.subject=m.subject
+      WHERE NOT m.done AND (m.cursor_hour<m.fence OR p.next_hour=-1)
+      ORDER BY m.subject LIMIT 1`,
+      )
+      .get<{ subject: string; cursor_hour: number; fence: number }>();
+    if (!job) return false;
+    this.migrationAttempt = Date.now();
+    try {
+      const { subject, fence, cursor_hour: cursor } = job;
+      const hours = await this.db
+        .prepare(
+          `SELECT hour FROM directory_hours
+        WHERE subject=? AND hour>? AND hour<=? ORDER BY hour LIMIT ?`,
+        )
+        .all<{ hour: number }>(subject, cursor, fence, GROUP);
+      if (hours.length) {
+        let last = hours[0].hour;
+        for (const row of hours.slice(1)) {
+          if (row.hour !== last + HOUR) break;
+          last = row.hour;
+        }
+        await this.build(subject, hours[0].hour, last + HOUR, true);
+        await this.db
+          .prepare(
+            `UPDATE directory_migration SET cursor_hour=$1
+          WHERE subject=$2 AND cursor_hour=$3 AND NOT done AND NOT EXISTS(
+          SELECT 1 FROM directory_hours h WHERE h.subject=$2 AND h.hour>$3 AND h.hour<=$1 AND h.ready<>7)`,
+          )
+          .run(last, subject, cursor);
+      } else if (cursor < fence) {
+        await this.db
+          .prepare(
+            'UPDATE directory_migration SET cursor_hour=fence WHERE subject=? AND cursor_hour=?',
+          )
+          .run(subject, cursor);
+      } else {
+        // Keep obsolete two-hour rows until this subject's baseline is
+        // published; retire them in bounded pages before counting completion.
+        await this.db.transaction(async () => {
+          await this.db
+            .prepare('SELECT pg_advisory_xact_lock(hashtextextended(?::text,864034))')
+            .get(subject);
+          const removed = await this.db
+            .prepare(
+              `DELETE FROM directory_tiles WHERE subject=$1 AND step=7200000
+            AND start IN(SELECT start FROM directory_tiles WHERE subject=$1 AND step=7200000 ORDER BY start LIMIT 256)`,
+            )
+            .run(subject);
+          if (removed.changes < 256)
+            await this.db
+              .prepare(
+                `UPDATE directory_migration SET done=true
+            WHERE subject=$1 AND cursor_hour=fence AND EXISTS(SELECT 1 FROM directory_hour_progress p
+            WHERE p.subject=$1 AND p.next_hour=-1)`,
+              )
+              .run(subject);
+        });
+      }
+      this.migrationError = false;
+      this.migrationSuccess = Date.now();
+      return true;
+    } catch (error) {
+      this.migrationError = true;
+      throw error;
+    }
+  }
   async backfill(migrate = true): Promise<boolean> {
+    // A steady recording workload must not monopolize every eligible idle turn.
+    if (migrate && Date.now() - this.lastMigrationTurn >= 2000) {
+      this.lastMigrationTurn = Date.now();
+      if ((await this.migrateLayout()) || (await this.backfillBaseline())) return true;
+    }
     const dirty = await this.db
       .prepare(
         `SELECT subject,hour FROM (
@@ -381,12 +541,17 @@ export class DirectoryHours {
       return true;
     }
     if (!migrate) return false;
+    if (await this.migrateLayout()) return true;
+    return this.backfillBaseline();
+  }
+  private async backfillBaseline(): Promise<boolean> {
     const legacy = await this.db
       .prepare(
         'SELECT subject,hour FROM directory_hours WHERE ready IN(3,6) ORDER BY hour,subject LIMIT 1',
       )
       .get<HourKey>();
     if (legacy) {
+      this.migrationAttempt = Date.now();
       await this.build(legacy.subject, legacy.hour, legacy.hour + GROUP * HOUR);
       return true;
     }
@@ -398,6 +563,7 @@ export class DirectoryHours {
       )
       .get<{ id: string; cursor: number }>();
     if (!next) return false;
+    this.migrationAttempt = Date.now();
     const work = await this.db.transaction(async () => {
       await this.db
         .prepare('SELECT pg_advisory_xact_lock(hashtextextended(?::text,864034))')

@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { snapshotImages, ImagePendingError } from '../../shared/lib/image-loader';
+import { usePageVisible } from '../../shared/lib/page-visibility';
 import { snapshotSeen } from './snapshot-seen';
 export const UnitImage = memo(function UnitImage({
   src,
@@ -20,19 +21,13 @@ export const UnitImage = memo(function UnitImage({
   useLayoutEffect(() => {
     boundary.current = toMs;
   }, [toMs]);
+  const visible = usePageVisible();
   const [admitted, setAdmitted] = useState(false);
   useEffect(() => {
     if (!node.current) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        // Proximity admits the initial load; layout/FLIP movement must not
-        // discard a decoded image. Virtualization owns eviction on unmount.
-        setAdmitted(true);
-        observer.disconnect();
-      },
-      { root: node.current.closest('.snapshot-grid'), rootMargin: '240px' },
-    );
+    const observer = new IntersectionObserver((entries) => {
+      setAdmitted(entries.at(-1)?.isIntersecting ?? false);
+    });
     observer.observe(node.current);
     return () => observer.disconnect();
   }, []);
@@ -55,7 +50,7 @@ export const UnitImage = memo(function UnitImage({
     [image?.url],
   );
   useEffect(() => {
-    if (!admitted) return;
+    if (!visible || !admitted || image?.src === src) return;
     const controller = new AbortController();
     let url = '',
       retry: number | undefined,
@@ -102,7 +97,7 @@ export const UnitImage = memo(function UnitImage({
       window.clearTimeout(retry);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [src, admitted]);
+  }, [src, admitted, visible, image?.src]);
 
   const currentUrl = image?.src === src ? image.url : undefined;
   useEffect(() => {

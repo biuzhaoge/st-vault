@@ -2,10 +2,9 @@ import { MAX_DIRECTORY_BUCKETS, directoryStepMs } from '@st-vault/api-schema';
 import { DAY_MS, calendarSlot, slotTime, dayStart, type ViewWindow } from '../../shared/lib/time';
 import { fullCalendar, type ArchiveCalendar } from './archive-calendar';
 export { DAY_MS, dayStart, type ViewWindow } from '../../shared/lib/time';
-export const VIEW_STEP_MS = DAY_MS / 2;
 export const DEFAULT_RANGE_MS = DAY_MS;
 export const MAX_RANGE_MS = 7 * DAY_MS;
-export const RANGE_STOPS = Array.from({ length: 14 }, (_, index) => (index + 1) * VIEW_STEP_MS);
+export const RANGE_STOPS = Array.from({ length: 7 }, (_, index) => (index + 1) * DAY_MS);
 const MAX_VIEW_POSITION_MS = 8640000000000000 - DAY_MS - MAX_RANGE_MS;
 /** Round ordinary aggregation queries, retaining exact endpoints at the API cap. */
 export function aggregateWindow(window: ViewWindow, step: number, start = 0): ViewWindow {
@@ -16,14 +15,17 @@ export function aggregateWindow(window: ViewWindow, step: number, start = 0): Vi
     : { fromMs, toMs };
 }
 /** The directory displays occupancy in fixed time cells independent of monitor width. */
-export function directoryBucketCount(duration: number): number {
-  return Math.max(
-    1,
-    Math.min(MAX_DIRECTORY_BUCKETS, Math.ceil(duration / directoryStepMs(duration))),
-  );
+export function directoryBucketCount(
+  duration: number,
+  days = Math.max(1, Math.round(duration / DAY_MS)),
+): number {
+  return Math.max(1, Math.min(MAX_DIRECTORY_BUCKETS, Math.ceil(duration / directoryStepMs(days))));
 }
 export function snapSpan(duration: number): number {
-  return RANGE_STOPS.includes(duration) ? duration : DEFAULT_RANGE_MS;
+  // Existing profiles may store half-day increments. Round them up to retain the selected dates.
+  return duration > 0 && duration <= MAX_RANGE_MS && Number.isInteger(duration / (DAY_MS / 2))
+    ? Math.ceil(duration / DAY_MS) * DAY_MS
+    : DEFAULT_RANGE_MS;
 }
 /** Leave room for a full week and timezone transitions inside JavaScript's Date limit. */
 export function isValidViewPosition(atMs: unknown): atMs is number {
@@ -35,13 +37,13 @@ export function isValidViewPosition(atMs: unknown): atMs is number {
   );
 }
 function calendarEndSlot(nowMs: number): number {
-  return (Math.floor(calendarSlot(nowMs) / 2) + 1) * 2;
+  return calendarSlot(nowMs) + 1;
 }
 /** The next local midnight, including on short or long DST days. */
 export function calendarEnd(nowMs: number): number {
   return slotTime(calendarEndSlot(nowMs));
 }
-/** Half-day slots, bounded by initialization day and the end of today. */
+/** Local dates, bounded by initialization day and the end of today. */
 export function calendarWindow(
   fromMs: number,
   durationMs: number,
@@ -52,8 +54,8 @@ export function calendarWindow(
   const safeFrom = isValidViewPosition(fromMs) ? fromMs : nowMs;
   const last = calendarEndSlot(nowMs);
   const end = calendar.slot(last);
-  const first = Math.min(calendar.slot(calendarSlot(dayStart(timelineStartMs))), end - 2);
-  const slots = Math.min(snapSpan(durationMs) / VIEW_STEP_MS, end - first);
+  const first = Math.min(calendar.slot(calendarSlot(dayStart(timelineStartMs))), end - 1);
+  const slots = Math.min(snapSpan(durationMs) / DAY_MS, end - first);
   const target = Math.max(first, Math.min(calendar.slot(calendarSlot(safeFrom)), end - 1));
   const start = Math.min(target, end - slots);
   return {
@@ -73,7 +75,8 @@ export function restoreViewWindow(
     isValidViewPosition(viewToMs)
       ? slotTime(
           calendar.restoreSlot(
-            calendar.slot(calendarSlot(viewToMs)) - duration / VIEW_STEP_MS,
+            calendar.slot(calendarSlot(viewToMs) + (viewToMs === dayStart(viewToMs) ? 0 : 1)) -
+              duration / DAY_MS,
             'later',
           ),
         )
@@ -107,7 +110,7 @@ export function moveWindow(
   );
 }
 
-/** Resize one edge in half-day slots without moving its opposite. Delta is in days. */
+/** Resize one edge in whole dates without moving its opposite. Delta is in days. */
 export function resizeCalendarWindow(
   window: ViewWindow,
   edge: 'from' | 'to',
@@ -117,12 +120,12 @@ export function resizeCalendarWindow(
   calendar = fullCalendar,
 ): ViewWindow {
   if (!Number.isFinite(deltaDays)) return window;
-  const delta = Math.round(deltaDays * 2);
+  const delta = Math.round(deltaDays);
   const first = calendar.slot(calendarSlot(dayStart(timelineStartMs))),
     last = calendar.slot(calendarEndSlot(nowMs));
   const from = calendar.slot(calendarSlot(window.fromMs)),
     to = calendar.slot(calendarSlot(window.toMs));
-  const maximum = MAX_RANGE_MS / VIEW_STEP_MS;
+  const maximum = MAX_RANGE_MS / DAY_MS;
   return edge === 'from'
     ? {
         fromMs: slotTime(

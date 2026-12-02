@@ -4,6 +4,7 @@ import type { Subject } from '@st-vault/api-schema';
 import type * as React from 'react';
 import { SUBJECT_ROW_HEIGHT } from '../directory/virtual-list';
 import { TrackBoard } from './TrackBoard';
+import { PlaybackClock } from '../player/playback-clock';
 
 // Layout effects require a browser; these tests verify the scroll ownership and row origin.
 vi.mock('react', async (importOriginal) => ({
@@ -26,11 +27,13 @@ function render(
   directory = subjects,
   onUnfollow?: (subject: Subject) => Promise<void>,
   onOpenMonitor?: () => void,
+  playbackClock?: PlaybackClock,
 ): string {
   return renderToStaticMarkup(
     <TrackBoard
       subjects={directory}
       selectedId={selectedId}
+      playbackClock={playbackClock}
       fromMs={1000}
       toMs={2000}
       selection={{ fromMs: 1200, toMs: 1600 }}
@@ -50,6 +53,17 @@ function render(
   );
 }
 
+it('shows one archive playhead on the visible connected row and removes it outside the view', () => {
+  const clock = new PlaybackClock();
+  const draw = (id: string | null) => render(id, subjects, undefined, undefined, clock);
+  clock.set(1400);
+  expect(draw(subjects[0].id).match(/class="track-playhead"/g)).toHaveLength(1);
+  expect(draw(null)).not.toContain('class="track-playhead"');
+  expect(draw(subjects[30].id)).not.toContain('class="track-playhead"');
+  clock.set(2010);
+  expect(draw(subjects[0].id)).not.toContain('class="track-playhead"');
+});
+
 it('keeps the header outside the native row scroller so its scrollbar begins below the header', () => {
   const html = render(),
     scroller = html.slice(html.indexOf('class="track-table-scroll"'));
@@ -68,7 +82,7 @@ it('places the named monitor wall control after the view navigator in the same s
   const strip = html.slice(start, end);
   expect(strip).toContain('aria-label="监控墙"');
   expect(strip.indexOf('class="monitor-wall-trigger"')).toBeGreaterThan(
-    strip.indexOf('aria-label="后12小时"'),
+    strip.indexOf('aria-label="后一天"'),
   );
   expect(render()).not.toContain('class="monitor-wall-trigger"');
 });

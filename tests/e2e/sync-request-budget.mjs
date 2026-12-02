@@ -48,7 +48,9 @@ try {
   await page.goto(origin);
   const initial = systemRead();
   await page.getByLabel('6 位 PIN', { exact: true }).fill('012345');
-  assert.deepEqual((await (await initial).json()).deletionJobs, []);
+  const initialStatus = await initial;
+  assert.equal(initialStatus.request().headers()['x-stv-system-view'], 'summary');
+  assert.deepEqual((await initialStatus.json()).deletionJobs, []);
   await page.locator('.track-row').first().waitFor();
   await expectQuietClocks();
   assert.equal(deletionReads, 0, 'the system snapshot covers steady-state deletion reads');
@@ -122,6 +124,14 @@ try {
   const afterRecovery = deletionReads;
   await expectQuietClocks();
   assert.equal(deletionReads, afterRecovery, 'recovery returns to a single status read');
+  const details = page.waitForResponse(
+    (response) =>
+      path(response.url()) === '/api/system' &&
+      !response.request().headers()['x-stv-system-view'] &&
+      response.ok(),
+  );
+  await page.locator('.header-tools .tool-trigger').nth(1).click();
+  assert.ok(Array.isArray((await (await details).json()).retryableTargets));
   console.log('[qa] Shared deletion inventory, fallback and scoped timeline reads passed');
 } finally {
   try {

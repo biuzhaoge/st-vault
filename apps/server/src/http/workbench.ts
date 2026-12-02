@@ -57,7 +57,7 @@ const querySchema = z
     buckets: z.coerce.number().int().min(1).max(720).default(360),
     overview: z.literal('1').optional(),
     stepMs: z
-      .enum(['900000', '3600000', '7200000'])
+      .enum(['900000', '1800000', '3600000'])
       .transform((value) => Number(value) as DirectoryStepMs)
       .optional(),
     protection: z
@@ -161,9 +161,16 @@ export function registerWorkbench(
     const disconnected = (): void => {
       if (!reply.raw.writableFinished) cancel();
     };
+    const displaced = (): void => {
+      cancel();
+      if (!reply.raw.writableFinished) reply.raw.destroy();
+    };
+    const lifetime = request.clientLease?.signal;
+    lifetime?.addEventListener('abort', displaced, { once: true });
     request.raw.once('aborted', cancel);
     reply.raw.once('close', disconnected);
-    if (request.raw.aborted || reply.raw.destroyed) cancel();
+    if (lifetime?.aborted) displaced();
+    else if (request.raw.aborted || reply.raw.destroyed) cancel();
     const done = (async () => {
       const ranges =
         query.to - query.from > WORKBENCH_WINDOW_MS
@@ -283,6 +290,7 @@ export function registerWorkbench(
       tasks.delete(task);
       request.raw.removeListener('aborted', cancel);
       reply.raw.removeListener('close', disconnected);
+      lifetime?.removeEventListener('abort', displaced);
       const finished = performance.now(),
         elapsedMs = finished - started;
       const summaryState = pendingTiles ? 'cold' : 'warm';

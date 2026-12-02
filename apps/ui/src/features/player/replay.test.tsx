@@ -22,8 +22,8 @@ it('combines two accessible resize handles and day navigation without separate s
     expect(html.match(/class="time-control-row"/g)).toHaveLength(1);
     expect(html).not.toContain('control-caption');
     expect(html).not.toContain('aria-label="当前视图日期"');
-    expect(html).toContain('aria-label="前12小时"');
-    expect(html).toContain('aria-label="后12小时"');
+    expect(html).toContain('aria-label="前一天"');
+    expect(html).toContain('aria-label="后一天"');
     expect(html).not.toContain('day-span-options');
     expect(html).not.toContain('aria-pressed=');
     expect(html.match(/role="slider"/g)).toHaveLength(3);
@@ -32,7 +32,7 @@ it('combines two accessible resize handles and day navigation without separate s
     expect(html).toContain('aria-label="视窗终点"');
     expect(html).toContain('00:00');
     expect(html).not.toContain('现在');
-    expect(html).toMatch(/aria-label="前12小时"[^>]*disabled=""/);
+    expect(html).toMatch(/aria-label="前一天"[^>]*disabled=""/);
   }
 });
 it('shows accessible screenshot pagination without empty minute placeholders', () => {

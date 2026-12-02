@@ -52,6 +52,7 @@ import type {
   ArchivePort,
   DirectoryBatch,
   CommitInput,
+  FavoriteCommit,
   MediaChange,
   MediaObject,
   SubjectInput,
@@ -252,7 +253,8 @@ class Archive implements ArchiveHandle {
         checkpointing: boolean;
         checkpointFailed: boolean;
         requiresRecovery: boolean;
-      }>('storageStatus');
+        directoryMigration: BackgroundTask;
+      }>('storageStatus', { includeDirectoryProgress: true });
       const favorites = await this.db.read<{ pending: number; processed: number; total: number }>(
         'favoriteMaterializationStatus',
       );
@@ -289,6 +291,7 @@ class Archive implements ArchiveHandle {
               : null,
         },
         index,
+        library.directoryMigration,
         {
           id: 'orphan-sweep',
           group: 'processing',
@@ -325,13 +328,16 @@ class Archive implements ArchiveHandle {
   private readonly files: MediaObjectStore;
   private readonly backgroundConcurrency: number;
   private readonly calendarRead = new CalendarRead(deploymentTimeZone());
+  private readonly favoriteListeners = new Set<(commit: FavoriteCommit) => void>();
   private readonly mediaListeners = new Set<(change: MediaChange) => void>();
   subscribeMedia(listener: (change: MediaChange) => void): () => void {
     this.mediaListeners.add(listener);
     return () => this.mediaListeners.delete(listener);
   }
   private notifyMedia(change: MediaChange): void {
-    this.calendarRead.invalidate(change.kind === 'delete' ? null : change.segment.wallStartMs);
+    this.calendarRead.invalidate(
+      change.kind === 'delete' ? change.fromMs : change.segment.wallStartMs,
+    );
     for (const listener of this.mediaListeners) {
       try {
         listener(change);
@@ -1324,12 +1330,13 @@ class Archive implements ArchiveHandle {
         (to - from > WORKBENCH_WINDOW_MS
           ? await archiveWindows(this, from, to, WORKBENCH_WINDOW_MS, signal)
           : [{ fromMs: from, toMs: to }]);
+      if (to > 8640000000000000) failure('INVALID_TIME_WINDOW');
       const duration = ranges.reduce((sum, r) => sum + r.toMs - r.fromMs, 0);
-      const stepMs = requestedStep ?? directoryStepMs(duration);
+      const stepMs = requestedStep ?? directoryStepMs(this.calendarRead.visibleDays(ranges));
       const cells = Math.max(1, Math.ceil(duration / stepMs));
       if (cells > MAX_DIRECTORY_BUCKETS) failure('INVALID_COVERAGE_WINDOW');
       const protectedIds = protection.filter((id) => ids.includes(id));
-      if (protectedIds.length) await this.unitIndex.wait(signal);
+      if (protectedIds.length) this.unitIndex.start();
       return this.db.read<DirectoryBatch>(
         'workbenchRows',
         {
@@ -1590,10 +1597,27 @@ class Archive implements ArchiveHandle {
       favoriteChanges,
       personalRevision: revision,
     });
+    if (result.count) {
+      const commit = { subjectId: id, previousRevision: revision, revision: result.revision };
+      for (const listener of this.favoriteListeners) {
+        try {
+          listener(commit);
+        } catch (error) {
+          console.warn(
+            'archive_favorite_listener_failed',
+            error instanceof Error ? error.name : 'unknown',
+          );
+        }
+      }
+    }
     void this.resumeFavorites().catch((error) =>
       console.warn('favorite_materialization_failed', error),
     );
     return result;
+  }
+  subscribeFavorites(listener: (commit: FavoriteCommit) => void): () => void {
+    this.favoriteListeners.add(listener);
+    return () => this.favoriteListeners.delete(listener);
   }
   private async prepareFavoriteInversion(
     id: string,
@@ -1689,6 +1713,7 @@ class Archive implements ArchiveHandle {
         ));
       this.notifyMedia({
         kind: 'delete',
+        visibilityChanged: true,
         subjectId: id,
         fromMs: job.fromMs ?? 0,
         toMs: job.toMs ?? 0,
@@ -1708,15 +1733,15 @@ class Archive implements ArchiveHandle {
     if (!UUID.test(commandId)) failure('INVALID_MEDIA_SELECTION');
     return this.run(async () => {
       const started = performance.now();
-      const { job, published } = await this.db.call<{ job: MediaDeletionJob; published: boolean }>(
-        'admitDeletionIntent',
-        {
-          id,
-          commandId,
-          deletionTarget,
-        },
-      );
-      if (published) {
+      const { job, visibilityWindow } = await this.db.call<{
+        job: MediaDeletionJob;
+        visibilityWindow?: MediaTimeRange;
+      }>('admitDeletionIntent', {
+        id,
+        commandId,
+        deletionTarget,
+      });
+      if (visibilityWindow) {
         console.info(
           JSON.stringify({
             event: 'media_deletion_admitted',
@@ -1729,9 +1754,9 @@ class Archive implements ArchiveHandle {
         );
         this.notifyMedia({
           kind: 'delete',
+          visibilityChanged: true,
           subjectId: id,
-          fromMs: job.fromMs ?? deletionTarget.fromMs,
-          toMs: job.toMs ?? deletionTarget.toMs,
+          ...visibilityWindow,
         });
       }
       if (job.state !== 'completed' && job.state !== 'failed')
@@ -1838,7 +1863,9 @@ class Archive implements ArchiveHandle {
       );
     try {
       await this.fault?.('before-deletion-prepare');
-      const result = await this.db.call<MediaDeletionJob | null>('prepareDeletionIntent', {
+      const result = await this.db.call<
+        (MediaDeletionJob & { visibilityWindow?: MediaTimeRange }) | null
+      >('prepareDeletionIntent', {
         commandId: pending.id,
       });
       const elapsedMs = Math.round(performance.now() - started);
@@ -1858,12 +1885,12 @@ class Archive implements ArchiveHandle {
             elapsedMs,
           }),
         );
-      if (result?.state === 'failed')
+      if (result?.visibilityWindow)
         this.notifyMedia({
           kind: 'delete',
+          visibilityChanged: true,
           subjectId: result.subjectId,
-          fromMs: result.fromMs ?? 0,
-          toMs: result.toMs ?? 0,
+          ...result.visibilityWindow,
         });
       if (result?.state === 'completed') this.emitDeletionComplete(result);
     } catch (error) {

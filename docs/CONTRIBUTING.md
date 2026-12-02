@@ -4,7 +4,15 @@
 
 本指南介绍构建、测试、发布与恢复。使用方法和接口见[使用手册](../README.md)、[架构](architecture.md)和 [API](api.md)。
 
-参与修改时请附复现、相关测试及风险说明，行为变更同步修改对应文档。安全问题按 [SECURITY.md](SECURITY.md)私密反馈。两份文件集中在 docs，并沿用 [GitHub 支持的标准命名和位置](https://docs.github.com/en/communities/setting-up-your-project-for-healthy-contributions/creating-a-default-community-health-file)，不在根目录保留重复入口。
+安全问题按[安全说明](SECURITY.md)私密反馈。
+
+## 日常维护
+
+1. 确定本次改动要解决的问题和可验证的结果。需要跨次跟踪时开 Issue，小修可直接在 PR 里说明。
+2. 从最新 `main` 建一个短分支，一次处理一个独立变更。工作树有其他任务的修改时，保留原处，用单独的 Git worktree 开工。修复缺陷先用失败用例复现，改完跑受影响的用例并更新相关说明。
+3. 推送前按下表在本地验证。PR 面向 `main`，写清行为变化、实际验证结果和风险。检查最终 diff 和最新提交的 CI，处理反馈后合并，随后清理已合并的短分支。仅要求本地体验的任务在本地验收结束。
+
+多个已合并的改动可以集中发版。分支与 PR 采用 [GitHub Flow](https://docs.github.com/en/get-started/using-github/github-flow)。
 
 ## 仓库结构
 
@@ -17,23 +25,35 @@
 | `tests`                   | e2e 合成浏览器场景、runtime 运行探针、deployment 生命周期验证                            |
 | `docs`                    | 全部说明文档，无按开发阶段划分的子目录                                                   |
 | `licenses`、`LICENSE`     | 必须保留的法律声明，不属于可丢弃开发产物                                                 |
-| `.github`                 | Issue 与 PR 模板、Docker Hub 发布工作流                                                  |
+| `.github`                 | Issue 与 PR 模板、持续集成和镜像发布工作流                                               |
 | `data`、`media`、`.local` | 忽略提交的正式状态、媒体和本机验证产物；不混入源码                                       |
 
 根目录保留 npm/workspace 锁文件、TypeScript/ESLint/Prettier 配置、Git/Docker/editor 约束，避免为表面整洁增加自定义路径和工具参数。依赖只装在容器；构建输出 `build/`、`apps/ui/dist/` 不提交。
 
 ## 构建与检查
 
-从仓库根执行，不挂载生产 data/media：
+| 变更范围                             | 推送前的本地验证                                                                                            |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| 用户文档、维护指南、PR 模板          | `check:docs` 核对本地链接及当前版本的更新日志。                                                             |
+| 普通代码、依赖或 CI                  | `check:pr` 运行格式、lint、链接与依赖边界、类型、测试、构建，再走五条核心浏览器路径。按改动补跑涉及的场景。 |
+| 发布候选、存储迁移或跨模块高风险改动 | `check:full` 运行相同基础检查和全部浏览器场景。存储或镜像变更再用隔离数据验证升级与回退。                   |
+
+从仓库根目录执行。纯文档改动可以用轻量 Docker 目标直接检查当前工作树。
 
 ```sh
-docker build --target qa -t st-vault:qa -f deploy/Dockerfile .
-docker run --rm st-vault:qa npm run check
-docker run --rm --entrypoint npm st-vault:qa audit --omit=dev --audit-level=high
-docker run --rm --network none --shm-size=1g st-vault:qa npm run test:browser
+docker build --target docs-check --output=type=cacheonly -f deploy/Dockerfile .
 ```
 
-`check` 包括格式、lint、文档链接与源码依赖边界、类型、工具/工作区测试和发布构建。QA 镜像内置临时 PostgreSQL，启用真实数据库集成测试；runtime 不带 npm、编译器或 Chromium。定向测试：
+代码改动先校验 Compose，并从当前源码构建 QA 镜像。普通 PR 使用以下命令，完整验证时将 `check:pr` 换成 `check:full`。最后一条命令单独联网审计生产依赖。
+
+```sh
+docker compose config --quiet
+docker build --target qa -t st-vault:qa -f deploy/Dockerfile .
+docker run --rm --network none --shm-size=1g st-vault:qa npm run check:pr
+docker run --rm --entrypoint npm st-vault:qa audit --omit=dev --audit-level=high
+```
+
+QA 镜像使用临时 PostgreSQL 和合成媒体，构建上下文排除正式 `data` 和 `media`。开发中可以用下列命令单独运行受影响的用例。
 
 ```sh
 docker run --rm st-vault:qa npm test --workspace @st-vault/ui -- src/features/timeline/track-loader.test.ts
@@ -70,14 +90,16 @@ docker compose -f compose.yml -f deploy/compose.build.yml up -d --build
 
 ## 验证与发布
 
-推送 `main` 和面向 `main` 的 PR 会按改动运行 CI。日常纯文档改动核对链接与当前版本说明，常规代码改动运行格式、类型、工作区测试、构建、依赖审计、Compose 校验和五个核心浏览器场景。根版本尚未打标签时，推送到 `main` 会完整验证候选版本。完整模式将全部 Chromium 场景分成三组，分别使用独立的数据库，并行运行。也可在 GitHub 的 CI 页面手动对 `main` 运行完整验证。
+面向 `main` 的 PR 按变更范围运行检查，同一 PR 新提交会取消过时的 CI。`main` 上尚未打标签的版本自动运行完整验证，手动运行 CI 也会触发完整验证。完整模式将 Chromium 用例分成三组，各用独立数据库并行运行。
 
-1. 准备发版时，同步更新根目录与三个工作区 `package.json` 的版本和 `package-lock.json`，并在[更新日志](CHANGELOG.md)顶部添加对应的 `## X.Y.Z`，写明中英文用户可见变更和必要的升级说明。推送 `main`，等待 CI 通过。
+1. 准备一个发版 PR。同步更新根目录与三个工作区 `package.json` 及 `package-lock.json` 的版本，在[更新日志](CHANGELOG.md)顶部添加对应的 `## X.Y.Z`，写明中英文用户可见变更和必要的升级说明。本地完整验证通过后提交 PR，合并后等待该 `main` 提交的完整 CI 通过。
 2. 在 GitHub 打开 [Actions → Publish release](https://github.com/biuzhaoge/st-vault/actions/workflows/dockerhub.yml)，点击 **Run workflow**，选择 `main`。发布读取根目录的版本，只接受本仓库同一 `main` 提交、同一次 CI 尝试的 `Full verification` 成功记录，然后构建镜像。
 3. 发布前，两个原生架构分别从 Debian 获取当前发行版签名的 `*-security/main` 软件包索引，并对比成品中的已安装二进制包。索引不可用或镜像包版本低于安全仓库时，发布会停止。该检查覆盖安全仓库当前列出的包。已并入基础发行库的历史修订需另查，独立复制的 Node.js、PostgreSQL 和自编 FFmpeg 也需分别核验。
 4. 两个原生架构分别完成启动、关闭及数据库恢复测试后，工作流创建 `vX.Y.Z` 源码标签、`X.Y.Z` 双架构镜像和带更新日志的 GitHub Release。当前 `main` 的发布会更新 Docker Hub 的 `latest` 及 Overview。若 `main` 在构建期间前进，仍可通过固定版本取得结果。
 
 同一版本的正式标签固定到对应源码和镜像，发布失败后可重跑原工作流。已成功发布的版本有新改动时递增版本号。`DOCKERHUB_TOKEN` 需有推送、更新 Overview 和删除临时标签的权限。GitHub Actions 日志保留 7 天，镜像由 [Docker Hub](https://hub.docker.com/r/biuzhaoge/st-vault) 提供。
+
+飞牛升级单独安排。收到升级要求后，记下当前镜像版本及挂载，按升级说明准备备份，使用已发布的固定版本或摘要替换正式容器。保留原 `data`、`media` 挂载，核对健康状态、登录和已有录像播放。涉及数据格式迁移时，按下节用匹配版本的备份回退。
 
 ## 旧部署升级
 
@@ -95,7 +117,9 @@ docker compose -f compose.yml -f deploy/compose.build.yml up -d --build
 
 ## 性能边界与诊断
 
-在隔离 QA 镜像内运行 `node scripts/benchmarks/media-priority.mjs overview` 可复现六路录制对照。两版使用相同的 4 核、2 GiB 配额和 `--network none`，两版均支持目录概览时均使用 `overview` 参数，仅对尚无概览接口的旧版使用 `baseline`。每路实际接收、落盘 62 个两秒分片，片源每 600 毫秒发布一个。24 轮分别打开半天、一天、七天，随后平移半天和滚动。分别记录半天与七天首行就绪、全部六行就绪的耗时，以及 HTTP 响应总字节数。另记录截图认领等待、首个分片提交至 JPEG 发布、cgroup CPU 与块设备计数、PostgreSQL WAL。夹具构建和数据库关闭位于采样窗口之外。尾参 1 或 2 指定同时浏览的工作台数。用 STV_QA_DECODE_FFMPEG 指向同一正式镜像中的 FFmpeg，可让两版使用相同的生产解码器。正式比较逐轮交替运行两个版本。[Linux 容器计数器](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#io-interface-files)
+在隔离 QA 镜像内运行 `node scripts/benchmarks/media-priority.mjs overview` 可复现六路录制对照。两版使用相同的 4 核、2 GiB 配额和 `--network none`，两版均支持目录概览时均使用 `overview` 参数，仅对尚无概览接口的旧版使用 `baseline`。每路实际接收、落盘 62 个两秒分片，片源每 600 毫秒发布一个。24 轮分别打开一天、三天、七天，随后平移一天和滚动。分别记录一天与七天首行就绪、全部六行就绪的耗时，以及 HTTP 响应总字节数。另记录截图认领等待、首个分片提交至 JPEG 发布、cgroup CPU 与块设备计数、PostgreSQL WAL。夹具构建和数据库关闭位于采样窗口之外。第二个参数指定同时浏览的工作台数（1 或 2）。用 STV_QA_DECODE_FFMPEG 指向同一正式镜像中的 FFmpeg，可让两版使用相同的生产解码器。正式比较逐轮交替运行两个版本。[Linux 容器计数器](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#io-interface-files)
+
+验证 30 路以上录制时，在 4 核、2 GiB 的 QA 容器运行 `node scripts/benchmarks/media-priority.mjs overview 1 40 2000`。三个数字依次指定工作台数量、录制路数、分片发布时间间隔（毫秒）。这个用例核对 40 路各自的 62 个连续分片和全部截图。录制与观看集成回归在四核环境同时建立 48 个观看会话和 48 路录制，读取每路媒体，并验证接管后录制持续提交分片。浏览器回归分别覆盖全量监控墙、同浏览器新标签接管和跨设备 PIN 接管。
 
 使用 `scripts/benchmarks` 的合成数据，记录 CPU/内存、存储、样本量、预热与测量范围。日志将数据库池等待、SQL 执行和 RPC 往返分开，不能把所有等待归因于 SQL。真实网络诊断在 `scripts/diagnostics`，需显式启用，独立于默认离线测试。
 

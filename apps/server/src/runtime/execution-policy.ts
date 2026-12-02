@@ -21,9 +21,6 @@ export interface ExecutionPolicy {
     openConcurrency: number;
     manifestConcurrency: number;
     mediaConcurrency: number;
-    maxRequests: number;
-    maxSessions: number;
-    maxOwnerSessions: number;
   };
   status: { publicConcurrency: number; monitorConcurrency: number };
   archive: { backgroundConcurrency: number; gcConcurrency: number; hashConcurrency: number };
@@ -96,9 +93,6 @@ export function deriveExecutionPolicy(input: Inputs): ExecutionPolicy {
       openConcurrency: Math.max(1, Math.floor(network / 2)),
       manifestConcurrency: network,
       mediaConcurrency: network,
-      maxRequests: network * 4,
-      maxSessions: bounded(cpu, 2, 12),
-      maxOwnerSessions: bounded(cpu, 2, 8),
     },
     status: {
       publicConcurrency: network,

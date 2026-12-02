@@ -1,5 +1,6 @@
 import type { MediaTimeRange } from '@st-vault/api-schema';
 import type { WorkbenchResponse } from './track-data';
+import { clipVisibility } from './unit-visibility';
 type Row = WorkbenchResponse['rows'][number];
 export function slice(row: Row, { fromMs, toMs }: MediaTimeRange): Row {
   if (row.coverage.fromMs === fromMs && row.coverage.toMs === toMs) return row;
@@ -21,6 +22,7 @@ export function slice(row: Row, { fromMs, toMs }: MediaTimeRange): Row {
       fromMs,
       toMs,
       revisionSpans: row.coverage.revisionSpans?.flatMap(slices),
+      visibleUnitRanges: clipVisibility(row.coverage.visibleUnitRanges, { fromMs, toMs }),
       buckets: row.coverage.buckets.flatMap((b) => {
         const [piece] = slices(b);
         if (!piece) return [];
@@ -91,6 +93,9 @@ export function join(rows: Row[], fromMs: number, toMs: number): Row {
           )
         : undefined,
     buckets: rows.flatMap((row) => row.coverage.buckets),
+    visibleUnitRanges: rows.some((r) => r.coverage.visibleUnitRanges?.length)
+      ? rows.flatMap((r) => r.coverage.visibleUnitRanges ?? [])
+      : undefined,
     favoriteSpans: rows.flatMap((row) => row.coverage.favoriteSpans ?? []),
     seenSpans: rows.flatMap((row) => row.coverage.seenSpans ?? []),
     protectedSpans: rows.some((row) => row.coverage.protectedSpans)

@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { directoryStepMs, MAX_DIRECTORY_BUCKETS } from '@st-vault/api-schema';
 import { CalendarRead } from './calendar-read.js';
 import { fillsEmptyDay, MediaRevisions } from './media-revisions.js';
 
@@ -31,6 +32,24 @@ it('shares a civil-day lookup across requests and cancels SQL only when its last
   expect(start.mock.calls[0][0].aborted).toBe(true);
 });
 
+it('counts visible civil dates across DST and skips folded dates for index selection', () => {
+  const calendar = new CalendarRead('America/New_York');
+  const start = Date.parse('2026-11-01T00:00:00-04:00');
+  const end = Date.parse('2026-11-02T00:00:00-05:00');
+  expect(end - start).toBe(25 * 3600000);
+  const days = calendar.visibleDays([{ fromMs: start, toMs: end }]);
+  expect(days).toBe(1);
+  expect((end - start) / directoryStepMs(days)).toBe(100);
+  expect((end - start + 6 * 86400000) / directoryStepMs(7)).toBe(169);
+  expect(MAX_DIRECTORY_BUCKETS).toBeGreaterThanOrEqual(169);
+  expect(
+    calendar.visibleDays([
+      { fromMs: start, toMs: start + 1 },
+      { fromMs: start + 3, toMs: end },
+      { fromMs: end + 9 * 86400000, toMs: end + 11 * 86400000 },
+    ]),
+  ).toBe(3);
+});
 it('requires every committed revision before narrowing a refresh', () => {
   const changes = new MediaRevisions();
   const first = { subjectId: 'a', fromMs: 1, toMs: 2 };

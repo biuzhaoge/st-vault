@@ -15,6 +15,8 @@ const sessionSchema = z
     digest: z.string().regex(/^[a-f0-9]{64}$/),
     expiresAt: z.number().int().positive(),
     credentialId: z.string().regex(/^[a-f0-9]{48}$/),
+    clientId: z.string().uuid().optional(),
+    retiredClients: z.array(z.string().uuid()).optional(),
   })
   .strict();
 const lockoutSchema = z
@@ -63,7 +65,8 @@ export function setupToken(header?: string): string | undefined {
 }
 export class LocalAuthError extends Error {
   constructor(
-    readonly code: 'setup_busy' | 'setup_expired' | 'rate_limited' | 'invalid_password',
+    readonly code:
+      'setup_busy' | 'setup_expired' | 'rate_limited' | 'invalid_password' | 'session_replaced',
     readonly retryAfterSeconds?: number,
   ) {
     super(code);
@@ -72,7 +75,8 @@ export class LocalAuthError extends Error {
 }
 
 export class LocalAuth {
-  private sessions: SavedSession[] = [];
+  private session?: SavedSession;
+  private lifetime?: { id: string; signal: AbortSignal; end(): void };
   private pin: Verifier | undefined;
   private password: Verifier | undefined;
   private lockout = emptyLockout();
@@ -81,10 +85,15 @@ export class LocalAuth {
   private constructor(
     private readonly archive: AuthStore,
     private readonly now: () => number,
+    private readonly onOwnerEnded?: (id: string) => void,
   ) {}
 
-  static async open(archive: AuthStore, now: () => number = Date.now): Promise<LocalAuth> {
-    const auth = new LocalAuth(archive, now);
+  static async open(
+    archive: AuthStore,
+    now: () => number = Date.now,
+    onOwnerEnded?: (id: string) => void,
+  ): Promise<LocalAuth> {
+    const auth = new LocalAuth(archive, now, onOwnerEnded);
     const [pin, password, sessions, lockout] = await Promise.all([
       archive.getSetting('local-auth.pin'),
       archive.getSetting('local-auth.password'),
@@ -96,7 +105,7 @@ export class LocalAuth {
     if (lockout) auth.lockout = read(lockout, lockoutSchema, 'INVALID_AUTH_LOCKOUT');
     if (sessions) {
       const entries = read(sessions, z.array(z.unknown()), 'INVALID_LOCAL_SESSIONS');
-      auth.sessions = entries
+      const session = entries
         .flatMap((entry) => {
           const parsed = sessionSchema.safeParse(entry);
           return parsed.success &&
@@ -105,7 +114,9 @@ export class LocalAuth {
             ? [parsed.data]
             : [];
         })
-        .slice(-200);
+        .at(-1);
+      auth.activate(session);
+      if (entries.length !== (session ? 1 : 0)) await auth.persist(session);
     }
     // A committed PIN wins after a crash between verifier replacement and old-record cleanup.
     if (auth.pin && password) await archive.setSetting('local-auth.password', '');
@@ -119,14 +130,35 @@ export class LocalAuth {
     return Promise.resolve(this.credential() === null);
   }
   authenticated(token?: string): boolean {
-    if (!this.pin || !token || !/^[a-f0-9]{64}$/.test(token)) return false;
-    const hash = digest(token);
-    return this.sessions.some(
-      (session) =>
-        session.digest === hash &&
-        session.credentialId === this.pin?.salt &&
-        session.expiresAt > this.now(),
+    return (
+      !!this.session &&
+      this.session.expiresAt > this.now() &&
+      !!token &&
+      /^[a-f0-9]{64}$/.test(token) &&
+      this.session.digest === digest(token)
     );
+  }
+  owner(token?: string, clientId?: string): { id: string; signal: AbortSignal } | undefined {
+    return this.authenticated(token) &&
+      (!this.session?.clientId || this.session.clientId === clientId)
+      ? this.lifetime
+      : undefined;
+  }
+  activeOwner(id: string): boolean {
+    return this.lifetime?.id === id && !!this.session && this.session.expiresAt > this.now();
+  }
+  claim(token: string | undefined, clientId: string): Promise<void> {
+    return this.serial(async () => {
+      if (!this.authenticated(token) || !this.session) throw new Error('unauthorized');
+      if (this.session.clientId === clientId) return;
+      const retired = this.session.retiredClients ?? [];
+      if (retired.includes(clientId)) throw new LocalAuthError('session_replaced');
+      await this.replace({
+        ...this.session,
+        clientId,
+        ...(this.session.clientId ? { retiredClients: [...retired, this.session.clientId] } : {}),
+      });
+    });
   }
   setupAuthorized(token?: string): boolean {
     return (
@@ -185,7 +217,7 @@ export class LocalAuth {
       return token;
     });
   }
-  completeSetup(pin: string, setupToken: string): Promise<string> {
+  completeSetup(pin: string, setupToken: string, clientId?: string): Promise<string> {
     return this.serial(async () => {
       if (!/^\d{6}$/.test(pin)) throw new Error('INVALID_PIN');
       if (!this.setupAuthorized(setupToken)) throw new LocalAuthError('setup_expired');
@@ -198,13 +230,12 @@ export class LocalAuth {
       this.pin = verifier;
       this.password = undefined;
       this.setupLease = undefined;
-      this.sessions = [];
       await this.archive.setSetting('local-auth.password', '');
       await this.saveLockout(emptyLockout());
-      return this.issue();
+      return this.issue(clientId);
     });
   }
-  login(pin: string): Promise<string | null> {
+  login(pin: string, clientId?: string): Promise<string | null> {
     return this.serial(async () => {
       if (!/^\d{6}$/.test(pin)) throw new Error('INVALID_PIN');
       if (!this.pin) return null;
@@ -214,39 +245,59 @@ export class LocalAuth {
         return null;
       }
       await this.saveLockout(emptyLockout());
-      return this.issue();
+      return this.issue(clientId);
     });
   }
-  logout(token?: string): Promise<void> {
+  logout(token?: string, clientId?: string): Promise<boolean> {
     return this.serial(async () => {
-      if (token) {
-        const hash = digest(token);
-        this.sessions = this.sessions.filter((session) => session.digest !== hash);
-        if (this.setupLease?.digest === hash) this.setupLease = undefined;
+      if (this.setupAuthorized(token)) {
+        this.setupLease = undefined;
+        return true;
       }
-      await this.persist();
+      if (!this.authenticated(token)) return false;
+      if (!this.owner(token, clientId)) throw new LocalAuthError('session_replaced');
+      await this.replace(undefined);
+      return true;
     });
   }
-  private async issue(): Promise<string> {
+  private async issue(clientId?: string): Promise<string> {
     if (!this.pin) throw new Error('PIN_REQUIRED');
     const token = randomBytes(32).toString('hex');
-    this.sessions = this.sessions.filter((session) => session.expiresAt > this.now()).slice(-199);
-    this.sessions.push({
+    await this.replace({
       digest: digest(token),
       expiresAt: this.now() + ttlMs,
       credentialId: this.pin.salt,
+      ...(clientId ? { clientId } : {}),
     });
-    await this.persist();
     return token;
   }
-  private async persist(): Promise<void> {
-    await this.archive.setSetting('local-auth.sessions', JSON.stringify(this.sessions));
+  private persist(session?: SavedSession): Promise<void> {
+    return this.archive.setSetting('local-auth.sessions', JSON.stringify(session ? [session] : []));
+  }
+  private async replace(session?: SavedSession): Promise<void> {
+    await this.persist(session);
+    this.activate(session);
+  }
+  private activate(session?: SavedSession): void {
+    const old = this.lifetime;
+    this.session = session;
+    this.lifetime = undefined;
+    if (session) {
+      const controller = new AbortController();
+      this.lifetime = {
+        id: session.clientId ? `${session.digest}:${session.clientId}` : session.digest,
+        signal: controller.signal,
+        end: () => controller.abort(),
+      };
+    }
+    // Commit the successor before notifying any resources that belonged to its predecessor.
+    if (old) {
+      this.onOwnerEnded?.(old.id);
+      old.end();
+    }
   }
   cookie(token: string, secure = false): string {
     return `stv_next=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${ttlMs / 1000}${secure ? '; Secure' : ''}`;
-  }
-  clearCookie(secure = false): string {
-    return `stv_next=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`;
   }
   setupCookie(token: string, secure = false): string {
     return `stv_setup=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${setupTtlMs / 1000}${secure ? '; Secure' : ''}`;
