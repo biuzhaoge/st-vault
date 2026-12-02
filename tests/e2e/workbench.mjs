@@ -1936,16 +1936,20 @@ try {
     x(Math.min(current.to, info.archiveEnd + marginMs)),
   ];
   if (info.archiveStart - current.from < current.to - info.archiveEnd) blankEdges.reverse();
-  assert(
-    await page.evaluate(
-      ([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest('.track-lane')),
-      [blankEdges[0], box.y + 40],
-    ),
-    'A fresh drag starts on the timeline lane',
-  );
-  await page.mouse.move(blankEdges[0], box.y + 40);
+  const dragStartOnLane = (requestedX) =>
+    lane().evaluate((node, position) => {
+      const bounds = node.getBoundingClientRect();
+      const x = Math.max(bounds.left + 1, Math.min(bounds.right - 1, position));
+      for (const y of [bounds.top + 40, bounds.top + 1, bounds.bottom - 1]) {
+        const hit = document.elementFromPoint(x, y);
+        if (node.contains(hit) && !hit?.closest('[data-edge]')) return { x, y };
+      }
+      throw new Error('No timeline lane surface at the drag start');
+    }, requestedX);
+  const dragStart = await dragStartOnLane(blankEdges[0]);
+  await page.mouse.move(dragStart.x, dragStart.y);
   await page.mouse.down();
-  await page.mouse.move(blankEdges[1], box.y + 40, {
+  await page.mouse.move(blankEdges[1], dragStart.y, {
     steps: 12,
   });
   await page.waitForFunction(
@@ -2278,24 +2282,10 @@ try {
   );
   // At a multi-day scale one second is subpixel; leave a real pointer-sized
   // margin so browser coordinate quantization cannot land inside the first fragment.
-  const historyStart = await lane().evaluate(
-    (node, requestedX) => {
-      const bounds = node.getBoundingClientRect();
-      const x = Math.min(bounds.right - 1, requestedX);
-      // A short, existing selection has intentionally wide endpoint hit targets.
-      // Start this new selection on the lane itself, reserving the handles for resize tests.
-      const y = [bounds.top + 40, bounds.top + 1, bounds.bottom - 1].find((at) => {
-        const hit = document.elementFromPoint(x, at);
-        return hit && node.contains(hit) && !hit.closest('[data-edge]');
-      });
-      if (y === undefined) throw new Error('No timeline lane surface at the drag start');
-      return { x, y };
-    },
-    historyX(historyWindow.toMs) + 3,
-  );
+  const historyStart = await dragStartOnLane(historyX(historyWindow.toMs) + 3);
   await page.mouse.move(historyStart.x, historyStart.y);
   await page.mouse.down();
-  await page.mouse.move(historyX(historyWindow.fromMs) - 2, historyBox.y + 40, { steps: 8 });
+  await page.mouse.move(historyX(historyWindow.fromMs) - 2, historyStart.y, { steps: 8 });
   await page.mouse.up();
   const historyBoundsValue = await (await historyBounds).json();
   assert.deepEqual(
