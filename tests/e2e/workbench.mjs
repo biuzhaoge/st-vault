@@ -1928,13 +1928,21 @@ try {
   }
   const box = await lane().boundingBox(),
     x = (at) => box.x + ((at - current.from) / (current.to - current.from)) * box.width;
-  // Start on the larger blank margin. Just after midnight the left margin is
-  // the column divider, so drawing in reverse keeps the pointer on the lane.
+  // The live selection handles can overlap shortly after midnight. Start a new
+  // drawing on the lane itself, clear of their fixed-size pointer targets.
+  const marginMs = Math.max(40 * 60000, (64 / box.width) * (current.to - current.from));
   const blankEdges = [
-    x(Math.max(current.from, info.archiveStart - 20 * 60000)),
-    x(Math.min(current.to, info.archiveEnd + 40 * 60000)),
+    x(Math.max(current.from, info.archiveStart - marginMs)),
+    x(Math.min(current.to, info.archiveEnd + marginMs)),
   ];
   if (info.archiveStart - current.from < current.to - info.archiveEnd) blankEdges.reverse();
+  assert(
+    await page.evaluate(
+      ([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest('.track-lane')),
+      [blankEdges[0], box.y + 40],
+    ),
+    'A fresh drag starts on the timeline lane',
+  );
   await page.mouse.move(blankEdges[0], box.y + 40);
   await page.mouse.down();
   await page.mouse.move(blankEdges[1], box.y + 40, {
