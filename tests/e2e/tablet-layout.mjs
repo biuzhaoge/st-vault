@@ -218,21 +218,24 @@ try {
       await pageNumber(2);
       assert.equal(favoriteWrites, 0, 'A paging swipe starting on a card must not favorite it');
     }
-    await Promise.all([
+    // Resolve and stabilize the incoming card once. Rechecking actionability between two
+    // taps can stretch the physical gesture past the application's double-tap interval.
+    await card.tap({ trial: true });
+    const { x, y, unitId } = await card.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2, unitId: node.dataset.key };
+    });
+    const [favorite] = await Promise.all([
       page.waitForResponse(
-        (response) => response.url().endsWith('/unit-favorites') && response.ok(),
+        (response) =>
+          response.request().method() === 'POST' && response.url().endsWith('/unit-favorites'),
       ),
-      (async () => {
-        await card.tap();
-        await card.tap();
-      })(),
+      page.touchscreen.tap(x, y),
+      page.touchscreen.tap(x, y),
     ]);
-    await page.waitForFunction(
-      () =>
-        document
-          .querySelector('.snapshot-grid button[data-unit-index]')
-          ?.getAttribute('data-liked') === 'true',
-    );
+    assert.equal(favorite.status(), 200);
+    assert.deepEqual(favorite.request().postDataJSON().unitIds, [unitId]);
+    await page.locator(`.snapshot-grid button[data-key="${unitId}"][data-liked="true"]`).waitFor();
     assert.equal(favoriteWrites, 1);
     if (cdp && (await page.evaluate(() => document.fullscreenEnabled))) {
       await page.locator('.player-picture').tap({ position: { x: 100, y: 60 } });

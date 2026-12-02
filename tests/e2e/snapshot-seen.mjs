@@ -34,11 +34,6 @@ try {
   await page.getByLabel('6 位 PIN', { exact: true }).fill('012345');
   const row = page.locator(`.track-row[data-subject-id="${fixture.info.subjectId}"]`);
   await showRecordedTimeline(page, row, fixture.info);
-  const peer = await page.context().newPage();
-  await peer.goto('http://127.0.0.1:10085');
-  const peerRow = peer.locator(`.track-row[data-subject-id="${fixture.info.subjectId}"]`);
-  await showRecordedTimeline(peer, peerRow, fixture.info);
-  await page.bringToFront();
   // Timeline hover downloads are deliberately outside screenshot-area evidence.
   const clip = await row.locator('.track-clip').first().boundingBox();
   await page.mouse.move(clip.x + clip.width / 2, clip.y + clip.height / 2);
@@ -57,10 +52,9 @@ try {
     displayedBounds = new Map(json.items.map((item) => [item.unitId, item.slotToMs]));
     await route.fulfill({ response, json });
   });
-  // Move the grid outside its clipping viewport while leaving each image within
-  // its preload observer's root, as can happen during page movement.
+  // Clip the decoded picture while its allocated gallery cell remains visible.
   const clipped = await page.addStyleTag({
-    content: '.snapshot-grid { transform: translateY(110%) !important; }',
+    content: '.snapshot-cell img { transform: translateY(200vh) !important; }',
   });
   await page.getByRole('button', { name: '00 演示直播', exact: true }).click();
   // Opening live returns the directory to today. Select the recorded units on their own date.
@@ -100,10 +94,6 @@ try {
   await seenResponse;
   await page.locator('.viewer-focus .track-clip[data-seen="true"]').waitFor();
   await row.locator('.track-clip[data-seen="true"]').waitFor();
-  await peer.bringToFront();
-  await peerRow.locator('.track-clip[data-seen="true"]').waitFor();
-  await peer.close();
-  await page.bringToFront();
   assert(reports.length > 0 && reports.every((r) => r.evidence.length <= 100));
   const original = reports.flatMap((r) => r.evidence);
   for (const item of original)
@@ -162,6 +152,12 @@ try {
   await card.dblclick();
   await favoriteFocus.waitFor({ state: 'detached' });
   await row.locator(favoriteTrack).waitFor({ state: 'detached' });
+  const peer = await context.newPage();
+  await peer.goto(page.url());
+  const peerRow = peer.locator(`.track-row[data-subject-id="${fixture.info.subjectId}"]`);
+  await showRecordedTimeline(peer, peerRow, fixture.info);
+  await peerRow.locator('.track-clip[data-seen="true"]').waitFor();
+  await page.getByRole('heading', { name: '此标签页已下线', exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({

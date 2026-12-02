@@ -93,12 +93,12 @@ export async function directoryNavigation(origin, overview) {
           }
         };
         try {
-          await view('halfDay', subjects.slice(0, 6), base, 0.5);
           await view('oneDay', subjects.slice(0, 6), base, 1);
+          await view('threeDays', subjects.slice(0, 6), base, 3);
           await view('sevenDays', subjects.slice(0, 6), base, 7);
-          await view('halfDayPan', subjects.slice(0, 6), base + day / 2, 7);
-          await view('scrollToNewRows', subjects.slice(6), base + day / 2, 7);
-          await view('returnToRows', subjects.slice(0, 6), base + day / 2, 7);
+          await view('oneDayPan', subjects.slice(0, 6), base + day, 7);
+          await view('scrollToNewRows', subjects.slice(6), base + day, 7);
+          await view('returnToRows', subjects.slice(0, 6), base + day, 7);
         } finally {
           loader.close();
         }

@@ -74,7 +74,7 @@ export function createSupervisor(options: SupervisorOptions): SupervisorPort {
     closeTask: Promise<void> | undefined,
     pollController: AbortController | undefined;
   const policyChecks = new Set<Promise<void>>();
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(id: string, state: CaptureState) => void>();
   const urgent = new Set<string>();
   const requests = new Map<string, number>();
   const discardRequest = (id: string): void => {
@@ -84,7 +84,7 @@ export function createSupervisor(options: SupervisorOptions): SupervisorPort {
   const setState = (id: string, state: CaptureState): void => {
     if (states.get(id) === state) return;
     states.set(id, state);
-    for (const listener of listeners) listener();
+    for (const listener of listeners) listener(id, state);
   };
   const rotationVisited = new Set<string>();
   const diagnostics = new Map<string, { error: string | null; lastSuccessMs: number | null }>();

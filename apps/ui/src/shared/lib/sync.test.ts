@@ -9,6 +9,7 @@ import {
   type SyncReadResult,
 } from './sync';
 import { request } from './api';
+import { activateClient, clientId, clientSignal, SESSION_ENDED } from './workspace-client';
 const effects = vi.hoisted(() => [] as (() => void | (() => void))[]);
 vi.mock('react', async (original) => ({
   ...(await original<typeof React>()),
@@ -20,7 +21,7 @@ class Stream extends EventTarget {
   static current: Stream;
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
-  constructor() {
+  constructor(readonly url: string) {
     super();
     Stream.current = this;
   }
@@ -56,9 +57,36 @@ function mount(): void {
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   effects.length = 0;
+  activateClient();
   await vi.advanceTimersByTimeAsync(0);
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+it('receives takeover in a background tab without waking business reads or reconnecting', async () => {
+  environment();
+  usePageSync(true);
+  const read = vi.fn(() => Promise.resolve());
+  useSyncRefresh(['subjects'], read);
+  mount();
+  const stream = Stream.current;
+  expect(new URL(stream.url, 'http://localhost').searchParams.get('stvClient')).toBe(clientId());
+  stream.open();
+  await vi.advanceTimersByTimeAsync(100);
+  Object.assign(document, { visibilityState: 'hidden' });
+  document.dispatchEvent(new Event('visibilitychange'));
+  stream.dispatchEvent(
+    new MessageEvent('change', { data: JSON.stringify({ topics: ['subjects'] }) }),
+  );
+  const ended = vi.fn();
+  window.addEventListener(SESSION_ENDED, ended);
+  stream.dispatchEvent(new MessageEvent('session-ended', { data: '{}' }));
+  expect(ended).toHaveBeenCalledOnce();
+  expect(clientSignal().aborted).toBe(true);
+  Object.assign(document, { visibilityState: 'visible' });
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(31000);
+  expect(Stream.current).toBe(stream);
+  expect(read).toHaveBeenCalledTimes(1);
 });
 it('starts a new scope without the background notification delay', async () => {
   environment();
@@ -201,6 +229,64 @@ it('filters unrelated observation changes and retains broad invalidation', async
   await vi.advanceTimersByTimeAsync(80);
   expect(selected).toHaveBeenCalledTimes(2);
   expect(all).toHaveBeenLastCalledWith(expect.any(AbortSignal), {});
+});
+it('delivers a scoped seen write only to its subject, while retaining broad personal invalidations', async () => {
+  environment();
+  const read = vi.fn(() => Promise.resolve());
+  useSyncRefresh(['seen', 'personal', 'timeline'], read, true, '', {
+    readOnMount: false,
+    timelineSubjectId: 'stripchat:1',
+  });
+  mount();
+  const publish = (topics: string[]) =>
+    window.dispatchEvent(
+      new CustomEvent('stv-sync', {
+        detail: { topics, timelineSubjectIds: ['stripchat:2'] },
+      }),
+    );
+  publish(['seen']);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(read).not.toHaveBeenCalled();
+  publish(['personal', 'timeline']);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+it('refreshes only the announced favorite row and never narrows a global personal heartbeat to another timeline row', async () => {
+  environment();
+  const personal = vi.fn(() => Promise.resolve());
+  const rows = vi.fn(() => Promise.resolve());
+  const snapshots = vi.fn(() => Promise.resolve());
+  usePageSync(true);
+  useSyncRefresh(['personal'], personal, true, '', {
+    readOnMount: false,
+    timelineSubjectId: 'stripchat:1',
+  });
+  useSyncRefresh(['personal', 'timeline'], rows, true, '', { readOnMount: false });
+  useSyncRefresh(['timeline'], snapshots, true, '', { readOnMount: false });
+  mount();
+  Stream.current.open();
+  const publish = async (topics: string[], id: string) => {
+    Stream.current.dispatchEvent(
+      new MessageEvent('change', { data: JSON.stringify({ topics, timelineSubjectIds: [id] }) }),
+    );
+    await vi.advanceTimersByTimeAsync(80);
+  };
+  await publish(['personal'], 'stripchat:2');
+  expect(personal).not.toHaveBeenCalled();
+  expect(snapshots).not.toHaveBeenCalled();
+  expect(rows).toHaveBeenLastCalledWith(
+    expect.any(AbortSignal),
+    expect.objectContaining({ timelineSubjectIds: ['stripchat:2'] }),
+  );
+  await publish(['personal'], 'stripchat:1');
+  expect(personal).toHaveBeenCalledOnce();
+  await publish(['timeline', 'personal'], 'stripchat:2');
+  expect(personal).toHaveBeenCalledTimes(2);
+  expect(rows).toHaveBeenLastCalledWith(expect.any(AbortSignal), {});
+  expect(snapshots).toHaveBeenCalledExactlyOnceWith(
+    expect.any(AbortSignal),
+    expect.objectContaining({ timelineSubjectIds: ['stripchat:2'] }),
+  );
 });
 it('compensates a connection established after the initial read without losing later changes', async () => {
   environment();
@@ -414,4 +500,28 @@ it('paces closed-panel clock reads but processes a system change immediately', a
   );
   await vi.advanceTimersByTimeAsync(100);
   expect(read).toHaveBeenCalledTimes(2);
+});
+it('cancels an active synchronized read while hidden and resumes the visible scope', async () => {
+  environment();
+  const reads: AbortSignal[] = [];
+  useSyncRefresh(['personal'], (signal) => {
+    reads.push(signal);
+    return new Promise((resolve) =>
+      signal.addEventListener('abort', () => resolve(), { once: true }),
+    );
+  });
+  mount();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads).toHaveLength(1);
+  Object.assign(document, { visibilityState: 'hidden' });
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(reads[0].aborted).toBe(true);
+  window.dispatchEvent(new CustomEvent('stv-sync', { detail: ['personal'] }));
+  await vi.advanceTimersByTimeAsync(500);
+  expect(reads).toHaveLength(1);
+  Object.assign(document, { visibilityState: 'visible' });
+  document.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new CustomEvent('stv-sync', { detail: ['personal'] }));
+  await vi.advanceTimersByTimeAsync(100);
+  expect(reads).toHaveLength(2);
 });

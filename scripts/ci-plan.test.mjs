@@ -18,6 +18,14 @@ test('selects documentation, ordinary checks and full release coverage', () => {
   assert.equal(scope('push', true, []), 'full');
 });
 
+test('maintenance instructions use docs checks while workflow and mixed changes keep code checks', () => {
+  const files = ['AGENTS.md', '.github/pull_request_template.md'];
+  const pr = { event: 'pull_request', branch: 'main', published: true };
+  assert.equal(ciScope({ ...pr, files }), 'docs');
+  assert.equal(ciScope({ ...pr, files: [...files, '.github/workflows/ci.yml'] }), 'smoke');
+  assert.equal(ciScope({ ...pr, event: 'push', published: false, files }), 'full');
+});
+
 test('full browser groups cover each scenario exactly once and smoke is a strict subset', () => {
   const files = readdirSync(new URL('../tests/e2e/', import.meta.url))
     .filter((file) => file.endsWith('.mjs'))

@@ -54,7 +54,7 @@ export function RecordingMode({
           : tr('保存中')
         : numbered && current
           ? starting
-            ? tr(captureState === 'QUEUED' ? '等待录制名额' : '启动中')
+            ? tr(captureState === 'QUEUED' ? '等待确认公开状态' : '启动中')
             : tr(
                 captureState === 'BACKOFF'
                   ? '等待重试'

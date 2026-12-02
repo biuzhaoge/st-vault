@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { subtractRanges } from './time-ranges';
 import type {
   MediaDeletionJob,
   MediaDeletionTarget,
@@ -11,6 +12,7 @@ export interface DeletionProjection {
   target: MediaDeletionTarget;
   ranges: MediaTimeRange[];
   protectedIds: string[];
+  knownUnitIds?: ReadonlySet<string>;
   protectedRanges?: MediaTimeRange[];
   pendingAdmission?: 'submitting' | 'uncertain';
 }
@@ -77,6 +79,7 @@ export function beginDeletionProjection(
   ranges: MediaTimeRange[],
   protectedIds: string[],
   protectedRanges: MediaTimeRange[] = [],
+  knownUnitIds?: string[],
 ): void {
   const now = Date.now();
   publish([
@@ -87,6 +90,7 @@ export function beginDeletionProjection(
       target,
       protectedIds,
       protectedRanges,
+      knownUnitIds: knownUnitIds && new Set(knownUnitIds),
       job: {
         id,
         subjectId,
@@ -162,24 +166,9 @@ export function projectionDeletesUnit(entry: DeletionProjection, item: SnapshotI
       item.slotToMs > target.fromMs &&
       (target.mode !== 'unliked' ||
         (!entry.protectedIds.includes(item.unitId) &&
-          entry.ranges.some(
-            (range) => range.fromMs < item.slotToMs && range.toMs > item.slotFromMs,
-          )))
+          entry.knownUnitIds?.has(item.unitId) === true))
     );
   return entry.ranges.some((range) => range.fromMs < item.slotToMs && range.toMs > item.slotFromMs);
-}
-export function subtractRanges<T extends MediaTimeRange>(spans: T[], holes: MediaTimeRange[]): T[] {
-  return holes.reduce(
-    (remaining, hole) =>
-      remaining.flatMap((span) => {
-        if (hole.toMs <= span.fromMs || hole.fromMs >= span.toMs) return [span];
-        return [
-          ...(span.fromMs < hole.fromMs ? [{ ...span, toMs: hole.fromMs }] : []),
-          ...(span.toMs > hole.toMs ? [{ ...span, fromMs: hole.toMs }] : []),
-        ];
-      }),
-    spans,
-  );
 }
 export function projectionRanges(
   entry: DeletionProjection,

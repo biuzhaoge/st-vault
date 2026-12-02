@@ -14,6 +14,10 @@ it('distinguishes real server stages from browser decode stages', () => {
   expect(mediaNotice('decoding', true).title).toBe('解码首帧');
   expect(liveNotice({ phase: 'ready' })).toBeNull();
 });
+it('identifies waiting and busy slots as live viewing capacity', () => {
+  expect(liveNotice({ phase: 'queued' })?.title).toBe('正在准备直播');
+  expect(requestNotice(new ApiError('live_busy', 429), true).title).toBe('直播请求繁忙');
+});
 it('offers a CDN change for live upstream failures only', () => {
   for (const reason of ['timeout', 'source', 'network'] as const) {
     expect(liveNotice({ phase: 'stopped', reason })).toMatchObject({

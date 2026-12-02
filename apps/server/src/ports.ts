@@ -84,7 +84,12 @@ export interface MediaObject {
 }
 export type MediaChange =
   | { kind: 'commit'; segment: Segment }
-  | { kind: 'delete'; subjectId: string; fromMs: number; toMs: number };
+  | { kind: 'delete'; subjectId: string; fromMs: number; toMs: number; visibilityChanged?: true };
+export interface FavoriteCommit {
+  subjectId: string;
+  previousRevision: number;
+  revision: number;
+}
 export type UnfollowedSubjectResult = 'retained' | 'purged' | 'missing' | 'stale';
 export interface DirectoryBatch {
   rows: {
@@ -135,6 +140,7 @@ export interface ArchivePort {
   deletionInventory?(): Promise<MediaDeletionQueue>;
   deletionJob?(commandId: string): Promise<MediaDeletionJob | null>;
   subscribeDeletionComplete?(listener: () => void): () => void;
+  subscribeFavorites?(listener: (commit: FavoriteCommit) => void): () => void;
   resumeDeletions?(): Promise<void>;
   retryDeletions?(): Promise<void>;
   resumeFavorites?(): Promise<void>;
@@ -371,8 +377,7 @@ export interface PreviewsPort {
     toMs?: number,
     unitId?: string,
   ): Promise<Uint8Array>;
-  warmCovers?(subjectIds?: string[]): Promise<void>;
-  warmSubjectImages?(subjectIds: string[]): Promise<void>;
+
   observeCover?(subjectId: string, source: string | null): void;
   close(): Promise<void>;
 }
@@ -410,7 +415,7 @@ export interface ProviderPort {
 }
 export interface SupervisorPort {
   requestRecording?(ids: string[], requestedAtMs?: number): Promise<void>;
-  subscribe?(listener: () => void): () => void;
+  subscribe?(listener: (id: string, state: CaptureState) => void): () => void;
   reconcile(): Promise<void>;
   states(): Record<string, CaptureState>;
   diagnostics?(): Record<string, { error: string | null; lastSuccessMs: number | null }>;

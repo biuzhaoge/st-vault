@@ -69,6 +69,10 @@
   --workspace-inset: clamp(8px, 1.2vmin, 10px);
   --workspace-gap: clamp(6px, 1vmin, 8px);
   --navigation-height: clamp(30px, 3.8vmin, 34px);
+  --control-height: 30px;
+  --control-padding-inline: 10px;
+  --control-padding-compact: 7px;
+  --control-gap: 5px;
   --titlebar-height: calc(var(--navigation-height) + 10px);
   --surface-outline: inset 0 0 0 1px #d7d7d712;
 }

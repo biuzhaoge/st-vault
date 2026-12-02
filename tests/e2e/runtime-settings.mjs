@@ -1,3 +1,4 @@
+import { activeRequest } from './support/active-client.mjs';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { startFixture } from './support/fixture.mjs';
@@ -31,7 +32,10 @@ try {
     await route.fulfill({ json: proxy });
   });
   const put = async (data) => {
-    const response = await page.request.put(endpoint, { headers: { origin: base }, data });
+    const response = await activeRequest(page, 'PUT', endpoint, {
+      headers: { origin: base },
+      data,
+    });
     assert.equal(response.status(), 200);
     return response.json();
   };

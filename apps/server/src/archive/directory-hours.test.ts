@@ -176,10 +176,15 @@ it('keeps the original portable table set and removes the derived tables with th
     const derived = () =>
       db
         .prepare(
-          "SELECT tablename FROM pg_tables WHERE schemaname='stv_directory_cache' AND tablename IN (?,?,?)",
+          "SELECT tablename FROM pg_tables WHERE schemaname='stv_directory_cache' AND tablename IN (?,?,?,?)",
         )
-        .all(db.schema + '_hours', db.schema + '_progress', db.schema + '_tiles');
-    expect(await derived()).toHaveLength(3);
+        .all(
+          db.schema + '_hours',
+          db.schema + '_progress',
+          db.schema + '_tiles',
+          db.schema + '_migration',
+        );
+    expect(await derived()).toHaveLength(4);
     await store.close();
     await db.exec(`DROP SCHEMA "${db.schema}" CASCADE`);
     expect(await derived()).toHaveLength(0);
@@ -237,7 +242,7 @@ it('publishes three levels on writes without opening the directory and rebuilds 
     windows.push([args.from, args.to]);
     return raw(args);
   });
-  const read = (step: 900000 | 3600000 | 7200000, from = 0, to = h * 2) =>
+  const read = (step: 900000 | 1800000 | 3600000, from = 0, to = h * 2) =>
     readDirectoryTiles(db, ['s'], [{ fromMs: from, toMs: to }], step);
   try {
     await initializeCatalogSchema(db, 0);
@@ -245,31 +250,34 @@ it('publishes three levels on writes without opening the directory and rebuilds 
     await db.exec(`INSERT INTO subjects(id,provider_id,handle) VALUES('s',1,'fresh');
       INSERT INTO coverage_minutes VALUES('s',0,'[[50,51]]','[50]','[51]',1,1,1,1);
       INSERT INTO coverage_minutes VALUES('s',3600000,'[[5,10]]','[5]','[10]',1,5,1,1)`);
-    expect(await store.backfill()).toBe(true);
+    while (await store.backfill(false)) {
+      /* publish both hours independently */
+    }
     expect((await read(900000)).tiles).toHaveLength(2);
     expect((await read(3600000)).tiles).toHaveLength(2);
-    const coarse = await read(7200000);
+    expect((await read(1800000)).tiles).toHaveLength(2);
+    const coarse = await read(3600000, 0, h);
     expect(coarse.pending).toEqual([]);
     expect(coarse.sqlRows).toBe(1);
-    expect(coarse.tiles[0].cell).toMatchObject({ fromMs: 50, toMs: h + 10, coveredMs: 6 });
-    expect(await db.prepare('SELECT count(*) AS n FROM directory_tiles').get()).toEqual({ n: 5 });
+    expect(coarse.tiles[0].cell).toMatchObject({ fromMs: 50, toMs: 51, coveredMs: 1 });
+    expect(await db.prepare('SELECT count(*) AS n FROM directory_tiles').get()).toEqual({ n: 6 });
     windows.length = 0;
     await db.exec(
       "UPDATE coverage_minutes SET spans='[[50,55]]',covered_ms=5 WHERE subject='s' AND minute=0",
     );
-    const extending = await read(7200000);
-    expect(extending.tiles[0].cell.coveredMs).toBe(6);
+    const extending = await read(1800000, 0, h);
+    expect(extending.tiles[0].cell.coveredMs).toBe(1);
     expect(extending.pending).toEqual([{ subject: 's', start: 0, published: true }]);
     await store.backfill(false);
     expect(windows).toEqual([[0, q]]);
-    expect((await read(7200000)).tiles[0].cell.coveredMs).toBe(10);
+    expect((await read(1800000)).tiles[0].cell.coveredMs).toBe(5);
     // A hard deletion immediately masks the hit quarter and its two ancestors.
     await db.exec("DELETE FROM coverage_minutes WHERE subject='s' AND minute=0");
     expect((await read(900000)).pending).toEqual([{ subject: 's', start: 0 }]);
     expect((await read(3600000)).tiles[0].start).toBe(h);
-    expect((await read(7200000)).tiles).toEqual([]);
+    expect((await read(1800000, 0, h)).tiles).toEqual([]);
     await store.backfill(false);
-    expect((await read(7200000)).tiles[0].cell.coveredMs).toBe(5);
+    expect((await read(3600000)).tiles[0].cell.coveredMs).toBe(5);
     expect((await read(900000, 0, q)).pending).toEqual([]);
   } finally {
     await store.close();
@@ -290,8 +298,8 @@ it('reuses a published legacy hour without reading its original minute or status
     await store.initialize();
     await db.exec(`INSERT INTO subjects(id,provider_id,handle) VALUES('s',1,'migrating');
       INSERT INTO directory_hours(subject,hour,ready,cells) VALUES('s',0,3,'[[0,50,51,1,2,0,0,0]]'),('s',3600000,3,'[]');`);
-    const read = () => readDirectoryTiles(db, ['s'], [{ fromMs: 0, toMs: 7200000 }], 7200000);
-    expect((await read()).pending).toHaveLength(1);
+    const read = () => readDirectoryTiles(db, ['s'], [{ fromMs: 0, toMs: 3600000 }], 1800000);
+    expect((await read()).pending).toHaveLength(2);
     await store.buildRequested();
     expect(ranges).toEqual([]);
     expect((await read()).tiles[0].cell).toMatchObject({ coveredMs: 1, fromMs: 50, toMs: 51 });
@@ -328,17 +336,155 @@ it('masks disjoint admitted units immediately and restores both if the command f
         VALUES('job','s','{"kind":"range","mode":"all","patch":{"includeUnitIds":["u2"]}}',1,0,'units',0,10);
       UPDATE media_deletions SET state='preparing' WHERE id='job';`);
     expect((await read()).tiles.map((t) => t.start)).toEqual([3600000]);
-    expect((await read()).pending.map((t) => t.start)).toEqual([0, 7200000]);
+    const admitted = await read();
+    expect(admitted.pending.map((t) => t.start)).toEqual([0, 7200000]);
+    expect(admitted.subjects[0]?.visibleUnitRanges).toEqual([
+      { fromMs: 0, toMs: 900000, revision: admitted.revision, spans: [] },
+      { fromMs: 7200000, toMs: 8100000, revision: admitted.revision, spans: [] },
+    ]);
     while (await store.backfill(false)) {
       /* publish the confirmed logical delete */
     }
     expect((await read()).tiles.map((t) => t.start)).toEqual([3600000]);
     await db.exec("UPDATE media_deletions SET state='failed' WHERE id='job'");
-    expect((await read()).pending.map((t) => t.start)).toEqual([0, 7200000]);
+    const restored = await read();
+    expect(restored.pending.map((t) => t.start)).toEqual([0, 7200000]);
+    expect(restored.subjects[0]?.visibleUnitRanges?.map((range) => range.spans)).toEqual([
+      [{ fromMs: 0, toMs: 10 }],
+      [{ fromMs: 7200000, toMs: 7200010 }],
+    ]);
     while (await store.backfill(false)) {
       /* no file was physically deleted */
     }
     expect((await read()).tiles.map((t) => t.start)).toEqual([0, 3600000, 7200000]);
+  } finally {
+    await store.close();
+    await db.close();
+  }
+});
+
+it('clips visibility to each requested window and keeps every surviving unit within the display budget', async () => {
+  const db = await openTestDatabase();
+  const store = new DirectoryHours(
+    db,
+    createCoverageReader(db, new PersonalStore(db), () => Promise.resolve('test')),
+  );
+  const ranges = [
+    { fromMs: 0, toMs: 1000 },
+    { fromMs: 2000, toMs: 3000 },
+  ];
+  const read = async (ids: string[]) =>
+    (await readDirectoryTiles(db, ['s'], ranges, 900000, ids)).subjects[0];
+  try {
+    await initializeCatalogSchema(db, 0);
+    await store.initialize();
+    await db.exec(`INSERT INTO subjects(id,provider_id,handle) VALUES('s',1,'visible');
+      INSERT INTO recording_units(id,subject,start,"end",sample,last_start,created_revision)
+        SELECT 'u'||i,'s',i*100,i*100+10,i*100,i*100,i FROM generate_series(0,29) i;
+      INSERT INTO segments(id,subject,epoch,sequence,media,start,"end",json)
+        SELECT id,subject,'e',id,'m',start,"end",'{}' FROM recording_units;
+      INSERT INTO unit_segments SELECT id,id FROM recording_units;`);
+    expect((await read([])).visibleUnitRanges).toBeUndefined();
+    const dense = (await read(['s'])).visibleUnitRanges!;
+    expect(dense.map(({ fromMs, toMs }) => ({ fromMs, toMs }))).toEqual(ranges);
+    for (const { fromMs, toMs, spans } of dense) {
+      expect(spans.length).toBeLessThanOrEqual(4);
+      for (let start = fromMs; start < toMs; start += 100)
+        expect(spans.some((span) => span.fromMs <= start && span.toMs >= start + 10)).toBe(true);
+    }
+    await db.exec(`INSERT INTO unit_favorites VALUES('u5',0);
+      INSERT INTO media_selections(id,subject,from_ms,to_ms,mode,cutoff,personal,deletion,created)
+        VALUES('pending-like','s',2200,2210,'all',28,0,0,0);
+      INSERT INTO selection_units VALUES('pending-like','u22');
+      INSERT INTO favorite_commands(id,seq,subject,selection,liked,total,created) VALUES('fav',1,'s','pending-like',1,1,0);
+      INSERT INTO media_deletions(id,subject,state,total,created,updated) VALUES('job','s','preparing',0,0,0);
+      INSERT INTO deletion_intents(job,subject,payload,cutoff,personal,phase,from_ms,to_ms)
+        VALUES('job','s','{"kind":"range","mode":"unliked","protectedFavorites":{"u1":true},"patch":{"excludeUnitIds":["u28"]}}',28,0,'units',0,3000);`);
+    expect((await read([])).visibleUnitRanges?.map(({ spans }) => spans)).toEqual([
+      [
+        { fromMs: 100, toMs: 110 },
+        { fromMs: 500, toMs: 510 },
+      ],
+      [
+        { fromMs: 2200, toMs: 2210 },
+        { fromMs: 2800, toMs: 2810 },
+        { fromMs: 2900, toMs: 2910 },
+      ],
+    ]);
+    // A historical archive still indexing units cannot prove a window empty.
+    await db.exec('UPDATE unit_index SET ready=0');
+    expect((await read([])).visibleUnitRanges).toBeUndefined();
+  } finally {
+    await store.close();
+    await db.close();
+  }
+});
+
+it('resumes the old 120-minute layout per subject and retires it only after publishing half-hours', async () => {
+  const db = await openTestDatabase(),
+    h = 3600000;
+  const raw = createCoverageReader(db, new PersonalStore(db), () => Promise.resolve('test'));
+  const source: number[] = [];
+  const make = () =>
+    new DirectoryHours(db, (args) => {
+      source.push(args.from);
+      return raw(args);
+    });
+  let store = make();
+  try {
+    await initializeCatalogSchema(db, 0);
+    await store.initialize();
+    await db.exec(`INSERT INTO subjects(id,provider_id,handle) VALUES('a',1,'first'),('b',2,'second');
+      INSERT INTO directory_hours(subject,hour,ready) VALUES('a',0,7),('a',7200000,7),('b',0,7);
+      INSERT INTO directory_tiles(subject,step,start,ready,cells)
+        SELECT subject,900000,hour,2,jsonb_build_array(jsonb_build_array(0,hour+10,hour+11,1,2,0,0,0))
+        FROM directory_hours;
+      INSERT INTO directory_tiles(subject,step,start,ready,cells)
+        SELECT subject,7200000,hour,2,'[]'::jsonb FROM directory_hours;
+      DELETE FROM directory_migration;`);
+    await store.close();
+    store = make();
+    await store.initialize();
+    expect(await store.migrationStatus()).toMatchObject({
+      total: 2,
+      processed: 0,
+      pending: 2,
+      state: 'waiting',
+    });
+    const initial = await readDirectoryTiles(db, ['a'], [{ fromMs: 0, toMs: h }], 1800000);
+    expect(initial.pending).toEqual([{ subject: 'a', start: 0 }]);
+    expect(await store.backfill()).toBe(true);
+    expect(
+      (await readDirectoryTiles(db, ['a'], [{ fromMs: 0, toMs: h }], 1800000)).tiles[0].cell
+        .coveredMs,
+    ).toBe(1);
+    expect(
+      await db.prepare("SELECT cursor_hour FROM directory_migration WHERE subject='a'").get(),
+    ).toEqual({ cursor_hour: 0 });
+    expect(
+      await db.prepare('SELECT count(*) n FROM directory_tiles WHERE step=7200000').get(),
+    ).toEqual({ n: 3 });
+    await store.close();
+    store = make();
+    await store.initialize();
+    expect(
+      await db.prepare("SELECT cursor_hour FROM directory_migration WHERE subject='a'").get(),
+    ).toEqual({ cursor_hour: 0 });
+    await db.exec("INSERT INTO subjects(id,provider_id,handle) VALUES('new',3,'new')");
+    while ((await store.migrationStatus()).pending) expect(await store.backfill()).toBe(true);
+    expect(await store.migrationStatus()).toMatchObject({
+      total: 2,
+      processed: 2,
+      pending: 0,
+      state: 'idle',
+    });
+    expect(
+      await db.prepare('SELECT count(*) n FROM directory_tiles WHERE step=7200000').get(),
+    ).toEqual({ n: 0 });
+    expect(
+      (await readDirectoryTiles(db, ['a', 'b'], [{ fromMs: 0, toMs: 3 * h }], 1800000)).tiles,
+    ).toHaveLength(3);
+    expect(source).toEqual([]);
   } finally {
     await store.close();
     await db.close();

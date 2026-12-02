@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { runtimeLogDestination, logContext } from '../runtime/runtime-logs.js';
 import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -26,6 +27,8 @@ import { defaultRuntimeSettings, type SettingsStore } from '../runtime/settings.
 import type { SocksProxySettings } from '../runtime/socks-proxy.js';
 import type { ResourceMonitor } from '../runtime/resources.js';
 import { LocalAuth, LocalAuthError, sessionToken, setupToken } from './auth.js';
+import { requestClient } from './client-id.js';
+import { foregroundSignal } from './foreground.js';
 import type { KeyVault } from './key-vault.js';
 import { createKeyValidation } from './key-validation.js';
 import {
@@ -108,7 +111,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     options.network?.keySample.bind(options.network),
   );
   const now = options.now ?? Date.now;
-  const auth = await LocalAuth.open(archive, now);
+  const auth: LocalAuth = await LocalAuth.open(archive, now, (owner) => {
+    sync.closeOwner(owner);
+    playback.closeOwner(owner);
+    for (const [controller, id] of operations) if (id === owner) controller.abort();
+    // Revoke immediately. Slow upstream drains must not hold the new workspace's login.
+    runBackground(live.destroyOwner(owner), 'live_owner_cleanup_failed');
+  });
   const clock =
     options.clock ??
     new SyncClock({
@@ -193,10 +202,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // reporting on another database read. This process owns policy writes.
   let recordAll = (await archive.getSetting('recording.default')) === 'true';
   const loginAttempts = new Map<string, { count: number; until: number }>();
-  const publicRoutes = new Set(['/api/session', '/api/setup/session', '/api/login', '/api/logout']);
+  const publicRoutes = new Set([
+    '/api/session',
+    '/api/session/claim',
+    '/api/setup/session',
+    '/api/login',
+    '/api/logout',
+  ]);
   let setupCompleting = false;
   let ready = true;
-  const tokenOf = (cookie?: string): string | undefined => sessionToken(cookie);
+  const ownerOf = (request: FastifyRequest): string | undefined => {
+    const id = request.clientLease?.id;
+    return id && auth.activeOwner(id) ? id : undefined;
+  };
   const archiveReasons =
     options.openArchiveReasonProbe &&
     createArchiveReasons({
@@ -221,15 +239,25 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
   const sync = createSyncHub({
     clock,
-    authorized: (owner) => auth.authenticated(owner),
+    authorized: (owner) => auth.activeOwner(owner),
     now,
     read: syncState.read,
   });
   // One durable capture transition refreshes both the button and its coverage.
-  const detachCapture = supervisor.subscribe?.(() => sync.notify(['subjects', 'timeline']));
+  const detachCapture = supervisor.subscribe?.((id, state) => {
+    if (state === 'CAPTURING') sync.notify(['subjects', 'timeline'], { timelineSubjectIds: [id] });
+    else sync.notify('subjects');
+  });
   const detachMedia = archive.subscribeMedia?.((change) => {
     if (syncState.affectsDirectory(change)) sync.invalidate('subjects');
+    if (change.kind === 'delete' && change.visibilityChanged)
+      sync.notify(['timeline', 'system'], {
+        timelineSubjectIds: [change.subjectId],
+        timelineWindow: { fromMs: change.fromMs, toMs: change.toMs },
+        calendarChanged: syncState.affectsCalendar(change.fromMs),
+      });
   });
+  const detachFavorites = archive.subscribeFavorites?.((commit) => sync.notifyFavorites(commit));
   let lastAccount = accountFingerprint(accountSync.status());
   const detachAccount = accountSync.subscribe?.((topic) => {
     if (topic === 'subjects') sync.notify(topic);
@@ -244,11 +272,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.addHook('onClose', (_instance, done) => {
     detachCapture?.();
     detachMedia?.();
+    detachFavorites?.();
     detachAccount?.();
     detachPlayback?.();
     detachNetwork?.();
     done();
   });
+  app.decorateRequest('clientLease', null);
   app.addHook('onRequest', async (request, reply) => {
     reply.header('x-content-type-options', 'nosniff');
     const url = request.url.split('?')[0];
@@ -268,19 +298,35 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       request.method === 'POST' &&
       url === '/api/setup' &&
       auth.setupAuthorized(setupToken(request.headers.cookie));
-    if (
-      url.startsWith('/api/') &&
-      !publicRoutes.has(url) &&
-      !auth.authenticated(tokenOf(request.headers.cookie)) &&
-      !setupAccess
-    )
-      return reply.code(401).send({ error: 'unauthorized' });
+    if (url.startsWith('/api/') && !publicRoutes.has(url) && !setupAccess) {
+      const token = sessionToken(request.headers.cookie);
+      const lease = auth.owner(token, requestClient(request));
+      if (!lease)
+        return reply
+          .code(401)
+          .send({ error: auth.authenticated(token) ? 'session_replaced' : 'unauthorized' });
+      request.clientLease = lease;
+    }
     if (!ready && url !== '/health/live') return reply.code(503).send({ error: 'stopping' });
+  });
+  app.addHook('preHandler', async (request, reply) => {
+    // Body upload and parsing can span a takeover. Gate side effects at admission as well.
+    if (request.clientLease && !auth.activeOwner(request.clientLease.id))
+      return reply.code(401).send({ error: 'session_replaced' });
+  });
+  app.addHook('onSend', async (request, reply, payload) => {
+    // A read already executing in the database can finish after the document was evicted.
+    if (!request.clientLease?.signal.aborted || reply.statusCode >= 400) return payload;
+    if (payload instanceof Readable) payload.destroy();
+    for (const header of ['content-length', 'content-range', 'etag']) reply.removeHeader(header);
+    reply.code(401).type('application/json').header('cache-control', 'private, no-store');
+    return JSON.stringify({ error: 'session_replaced' });
   });
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof z.ZodError) return reply.code(400).send({ error: 'invalid_request' });
     const code = error instanceof Error ? error.message : '';
-    if (code === 'unauthorized') return reply.code(401).send({ error: 'unauthorized' });
+    if (code === 'unauthorized' || code === 'session_replaced')
+      return reply.code(401).send({ error: code });
     if (code === 'ALREADY_CONFIGURED') return reply.code(409).send({ error: 'already_configured' });
     if (error instanceof LocalAuthError) {
       if (error.code === 'rate_limited') reply.header('retry-after', error.retryAfterSeconds ?? 60);
@@ -375,22 +421,36 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return reply.code(503).send({ ready: false });
     }
   });
-  app.get('/api/session', async (request, reply) => {
-    reply.header('cache-control', 'private, no-store');
-    const authenticated = auth.authenticated(tokenOf(request.headers.cookie));
-    return {
-      authenticated,
+  const sessionInfo = async (request: FastifyRequest) => {
+    const token = sessionToken(request.headers.cookie);
+    const owner = auth.owner(token, requestClient(request));
+    if (!owner && auth.authenticated(token)) throw new LocalAuthError('session_replaced');
+    const info = {
+      authenticated: !!owner,
       timeZone,
       setupRequired: await auth.setupRequired(),
       credential: auth.credential() ?? undefined,
       setupAuthorized: auth.setupAuthorized(setupToken(request.headers.cookie)),
-      ...(authenticated ? await archive.identity() : {}),
+      ...(owner ? await archive.identity() : {}),
     };
+    if (owner && !auth.activeOwner(owner.id)) throw new LocalAuthError('session_replaced');
+    return info;
+  };
+  app.get('/api/session', async (request, reply) => {
+    reply.header('cache-control', 'private, no-store');
+    return sessionInfo(request);
+  });
+  app.post('/api/session/claim', { bodyLimit: 1024 }, async (request, reply) => {
+    reply.header('cache-control', 'private, no-store');
+    const client = requestClient(request);
+    if (!client) return reply.code(400).send({ error: 'invalid_request' });
+    await auth.claim(sessionToken(request.headers.cookie), client);
+    return sessionInfo(request);
   });
   app.get('/api/sync', (request, reply) => {
-    const token = tokenOf(request.headers.cookie);
-    if (!token) return reply.code(401).send({ error: 'unauthorized' });
-    if (!sync.open(token, reply.raw)) return reply.code(429).send({ error: 'sync_busy' });
+    const owner = ownerOf(request);
+    if (!owner) return reply.code(401).send({ error: 'unauthorized' });
+    if (!sync.open(owner, reply.raw)) return reply.code(429).send({ error: 'sync_busy' });
     reply.hijack();
     return reply;
   });
@@ -406,7 +466,6 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (route.includes('/settings')) sync.invalidate('system');
       if (route.startsWith('/api/network/')) sync.invalidate('system');
       if (route.includes('/events/read')) sync.invalidate('events');
-      if (route.startsWith('/api/me/')) sync.invalidate('personal');
     }
     done();
   });
@@ -464,7 +523,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (setupCompleting) throw new LocalAuthError('setup_busy');
     setupCompleting = true;
     try {
-      const token = await auth.completeSetup(pin, owner);
+      const token = await auth.completeSetup(pin, owner, requestClient(request));
       const secure = secureCookie(request);
       reply.header('set-cookie', [auth.cookie(token, secure), auth.clearSetupCookie(secure)]);
       return { ok: true };
@@ -475,25 +534,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post('/api/login', { bodyLimit: 1024 }, async (request, reply) => {
     const { pin } = pinSchema.parse(request.body);
     limitAuth(request);
-    const token = await auth.login(pin);
+    const token = await auth.login(pin, requestClient(request));
     if (!token) return reply.code(401).send({ error: 'invalid_pin' });
     loginAttempts.delete(request.ip);
     reply.header('set-cookie', auth.cookie(token, secureCookie(request)));
     return { ok: true };
   });
   app.post('/api/logout', async (request, reply) => {
-    const token = tokenOf(request.headers.cookie);
+    const token = sessionToken(request.headers.cookie);
     const setup = setupToken(request.headers.cookie);
-    for (const [controller, owner] of operations) if (owner === token) controller.abort();
-    if (setup) {
-      await auth.logout(setup);
-    }
-    await auth.logout(token);
-    if (token) sync.closeOwner(token);
-    if (token) await live.destroyOwner(token);
-    if (token) playback.closeOwner(token);
-    const secure = secureCookie(request);
-    reply.header('set-cookie', [auth.clearCookie(secure), auth.clearSetupCookie(secure)]);
+    if (token) await auth.logout(token, requestClient(request));
+    if (setup && (await auth.logout(setup)))
+      reply.header('set-cookie', auth.clearSetupCookie(secureCookie(request)));
+    // A late logout response must never erase a newer login cookie shared by browser tabs.
     return { ok: true };
   });
   const accountOperation = async <T>(
@@ -501,14 +554,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     reply: FastifyReply,
     run: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> => {
-    const owner = tokenOf(request.headers.cookie);
-    if (!owner || !auth.authenticated(owner)) throw new Error('unauthorized');
+    const owner = ownerOf(request);
+    if (!owner) throw new Error('unauthorized');
     const controller = new AbortController();
     operations.set(controller, owner);
     const detach = clock.subscribe(
       'account-operation-expiry',
       () => {
-        if (!auth.authenticated(owner)) controller.abort();
+        if (!auth.activeOwner(owner)) controller.abort();
       },
       { everyPulse: true },
     );
@@ -530,14 +583,18 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.get('/api/account-sync', () => accountSync.status());
   registerAccountAvatar(app, accountSync);
   registerEvents(app, archive);
-  app.get('/api/archive-calendar', async (_request, reply) => {
+  app.get('/api/archive-calendar', async (request, reply) => {
     reply.header('cache-control', 'private, no-store');
     const controller = new AbortController();
     const cancel = () => controller.abort();
     reply.raw.once('close', cancel);
     try {
       return {
-        emptyDays: (await archive.emptyRecordingDays?.(undefined, controller.signal)) ?? [],
+        emptyDays:
+          (await archive.emptyRecordingDays?.(
+            undefined,
+            foregroundSignal(request, controller.signal),
+          )) ?? [],
       };
     } finally {
       reply.raw.removeListener('close', cancel);
@@ -711,19 +768,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     archive,
     clock,
     now,
-    ownerOf: (request) => {
-      const token = tokenOf(request.headers.cookie);
-      return auth.authenticated(token) ? token : undefined;
-    },
+    ownerOf,
   });
   registerStatusHistory(app, archive);
-  registerMediaSelection(app, archive, clock, () => sync.notify('seen'));
-  registerLive(app, live, {
-    ownerOf: (request) => {
-      const token = tokenOf(request.headers.cookie);
-      return auth.authenticated(token) ? token : undefined;
-    },
-  });
+  registerMediaSelection(app, archive, clock, (id) =>
+    sync.notify('seen', { timelineSubjectIds: [id] }),
+  );
+  registerLive(app, live, { ownerOf });
   app.post('/api/subjects/:id/delete-unlocated', async (request) =>
     archive.deleteUnlocated(subjectId.parse((request.params as { id: string }).id)),
   );
@@ -807,7 +858,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       reply.code(206).header('content-range', `bytes ${start}-${end}/${size}`);
     }
     reply.header('content-length', end - start + 1);
-    return reply.send(createReadStream(object.path, { start, end }));
+    if (request.clientLease?.signal.aborted) throw new LocalAuthError('session_replaced');
+    return reply.send(
+      createReadStream(object.path, { start, end, signal: request.clientLease?.signal }),
+    );
   });
   const uiRoot = path.resolve(
     options.uiRoot ?? fileURLToPath(new URL('../../../ui/dist/', import.meta.url)),

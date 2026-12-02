@@ -26,11 +26,32 @@ class Response extends EventEmitter {
     this.frames.push(frame);
     return true;
   }
+  end(frame: string): void {
+    this.frames.push(frame);
+    this.writableEnded = true;
+    this.emit('finish');
+  }
   destroy(): void {
     this.destroyed = true;
     this.emit('close');
   }
 }
+it('ends a displaced event stream with a terminal event while the new stream stays open', async () => {
+  const hub = createSyncHub({ read: () => Promise.resolve(values()), authorized: () => true });
+  const old = new Response(),
+    active = new Response();
+  try {
+    hub.open('old', old as unknown as ServerResponse);
+    hub.open('new', active as unknown as ServerResponse);
+    hub.closeOwner('old');
+    expect(old.frames.at(-1)).toContain('event: session-ended');
+    expect(old.writableEnded).toBe(true);
+    expect(active.writableEnded).toBe(false);
+    expect(hub.status().clients).toBe(1);
+  } finally {
+    await hub.close();
+  }
+});
 it('signals readiness after establishing the first baseline without announcing a change', async () => {
   let finish!: (value: ReturnType<typeof values>) => void;
   const current = new Promise<ReturnType<typeof values>>((resolve) => {
@@ -134,7 +155,49 @@ it('publishes the optional timeline scope while retaining the existing topics ar
     vi.useRealTimers();
   }
 });
-it('shares one serialized snapshot loop across clients, bounds owners, and destroys revoked streams', async () => {
+it('announces committed favorites immediately, skips already-delivered revisions, and reconciles gaps', async () => {
+  vi.useFakeTimers();
+  let snapshot: SyncSnapshot = { ...values(), personal: '4' };
+  const read = vi.fn(() => Promise.resolve(snapshot));
+  const clock = new SyncClock({ intervalMs: () => 1000 });
+  const hub = createSyncHub({ clock, read, authorized: () => true });
+  const client = new Response();
+  const changes = () => client.frames.filter((frame) => frame.includes('event: change'));
+  let finish: (() => void) | undefined;
+  try {
+    hub.open('owner', client as unknown as ServerResponse);
+    await vi.advanceTimersByTimeAsync(0);
+    read.mockImplementationOnce(
+      () =>
+        new Promise<SyncSnapshot>((resolve) => {
+          finish = () => resolve(snapshot);
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    hub.notifyFavorites({ subjectId: 'stripchat:1', previousRevision: 4, revision: 6 });
+    expect(changes()).toHaveLength(1);
+    expect(changes()[0]).toContain('"topics":["personal"]');
+    expect(changes()[0]).toContain('"timelineSubjectIds":["stripchat:1"]');
+    finish!(); // The in-flight archive read predates this commit.
+    await vi.advanceTimersByTimeAsync(0);
+    snapshot = { ...snapshot, personal: '6' };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(changes()).toHaveLength(1);
+
+    // A missing predecessor means another change never reached this hub.
+    hub.notifyFavorites({ subjectId: 'stripchat:1', previousRevision: 7, revision: 8 });
+    snapshot = { ...snapshot, personal: '8', timeline: 'new', timelineSubjectIds: ['stripchat:2'] };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(changes()).toHaveLength(3);
+    expect(changes().at(-1)).toContain('"topics":["timeline","personal"]');
+  } finally {
+    finish?.();
+    await hub.close();
+    await clock.close();
+    vi.useRealTimers();
+  }
+});
+it('shares one serialized snapshot loop across clients, bounds owners, and ends expired streams', async () => {
   vi.useFakeTimers();
   const read = vi.fn(() => Promise.resolve(values())),
     allowed = new Set(['A', 'B']);
@@ -148,7 +211,7 @@ it('shares one serialized snapshot loop across clients, bounds owners, and destr
     expect(read).toHaveBeenCalledTimes(2);
     allowed.delete('A');
     await vi.advanceTimersByTimeAsync(1000);
-    expect(clients.slice(0, 4).every((client) => client.destroyed)).toBe(true);
+    expect(clients.slice(0, 4).every((client) => client.writableEnded)).toBe(true);
     const count = read.mock.calls.length;
     await vi.advanceTimersByTimeAsync(10000);
     expect(read).toHaveBeenCalledTimes(count);

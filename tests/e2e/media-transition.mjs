@@ -1,3 +1,4 @@
+import { activeRequest } from './support/active-client.mjs';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -224,7 +225,7 @@ try {
   // finishes. They must all see the admitted deletion generation.
   const snapshotUrl = `${origin}/api/subjects/${encodeURIComponent(info.subjectId)}/snapshot-pages?at=${info.archiveStart}&from=${info.archiveStart}&to=${info.archiveEnd}&page=1&limit=30`;
   const reads = await Promise.all(
-    Array.from({ length: 4 }, () => context.request.get(snapshotUrl)),
+    Array.from({ length: 4 }, () => activeRequest(page, 'GET', snapshotUrl)),
   );
   for (const remaining of reads) {
     assert.equal(remaining.status(), 200, await remaining.text());

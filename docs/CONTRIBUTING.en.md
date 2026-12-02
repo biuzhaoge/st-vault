@@ -4,7 +4,15 @@
 
 This guide covers building, testing, releasing and recovering the project. See the [user guide](../README.en.md), [architecture](architecture.en.md) and [API](api.en.md) for usage and interfaces.
 
-Include reproduction steps, relevant tests and risks with changes, and update documentation when behavior changes. Report security issues privately as described in [SECURITY](SECURITY.en.md). The canonical CONTRIBUTING.md and SECURITY.md files stay in docs using [GitHub-supported names and locations](https://docs.github.com/en/communities/setting-up-your-project-for-healthy-contributions/creating-a-default-community-health-file), without duplicate root documents.
+Report security issues privately as described in the [security policy](SECURITY.en.md).
+
+## Everyday maintenance
+
+1. Define the problem and an observable outcome. Open an issue when work needs tracking across sessions. A small fix can be described in its PR.
+2. Start one short-lived branch per change from the latest `main`. If another task has uncommitted changes, use a separate Git worktree. Reproduce bugs with a failing test, make the change, run the affected cases and update the relevant documentation.
+3. Run the applicable local checks below before pushing. Open a PR against `main` describing the behavior, actual test results and risks. Review the final diff and CI on the latest revision, address feedback, merge, then remove the merged branch. A local preview request ends with local acceptance.
+
+Several merged changes can ship in one release. Branches and PRs follow [GitHub Flow](https://docs.github.com/en/get-started/using-github/github-flow).
 
 ## Repository layout
 
@@ -17,23 +25,35 @@ Include reproduction steps, relevant tests and risks with changes, and update do
 | `tests`                   | Synthetic e2e scenarios, runtime probes and deployment lifecycle validation                                                     |
 | `docs`                    | All guides and translations, without development-phase subdirectories                                                           |
 | `licenses`, `LICENSE`     | Required legal notices, not disposable development artifacts                                                                    |
-| `.github`                 | Issue and PR templates and the Docker Hub release workflow                                                                      |
+| `.github`                 | Issue and PR templates, CI and image publishing workflows                                                                       |
 | `data`, `media`, `.local` | Git-ignored production state, media and local validation output, separate from source                                           |
 
 Keep npm/workspace lockfiles, TypeScript/ESLint/Prettier configuration and Git/Docker/editor rules at the root rather than inventing custom tool paths merely to hide files. Install dependencies only in containers. Do not commit `build/` or `apps/ui/dist/`.
 
 ## Build and check
 
-Run from the repository root without mounting production data/media:
+| Change                                                                | Local verification before pushing                                                                                                                                      |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| User documentation, maintenance guides, PR template                   | `check:docs` checks local links and release notes for the current version.                                                                                             |
+| Routine code, dependencies or CI                                      | `check:pr` checks formatting, lint, links, dependency boundaries, types, tests and the build, then runs five core browser flows. Add scenarios affected by the change. |
+| Release candidate, storage migration or high-risk cross-module change | `check:full` runs the same base checks and every browser scenario. Also test upgrades and recovery on isolated data when storage or runtime images change.             |
+
+Run from the repository root. For documentation changes, the lightweight Docker target checks the current working tree.
 
 ```sh
-docker build --target qa -t st-vault:qa -f deploy/Dockerfile .
-docker run --rm st-vault:qa npm run check
-docker run --rm --entrypoint npm st-vault:qa audit --omit=dev --audit-level=high
-docker run --rm --network none --shm-size=1g st-vault:qa npm run test:browser
+docker build --target docs-check --output=type=cacheonly -f deploy/Dockerfile .
 ```
 
-`check` covers formatting, lint, documentation links, source dependencies, types, tool/workspace tests and the release build. QA includes a temporary PostgreSQL cluster for real integration tests; runtime omits npm, compilers and Chromium. Targeted examples:
+For code changes, validate Compose and build QA from the current sources. Use the commands below for an ordinary PR. Substitute `check:full` for `check:pr` when full verification is needed. The last command needs network access to audit production dependencies.
+
+```sh
+docker compose config --quiet
+docker build --target qa -t st-vault:qa -f deploy/Dockerfile .
+docker run --rm --network none --shm-size=1g st-vault:qa npm run check:pr
+docker run --rm --entrypoint npm st-vault:qa audit --omit=dev --audit-level=high
+```
+
+QA uses a temporary PostgreSQL cluster and synthetic media. The build context excludes production `data` and `media`. During development, the following commands run individual cases.
 
 ```sh
 docker run --rm st-vault:qa npm test --workspace @st-vault/ui -- src/features/timeline/track-loader.test.ts
@@ -72,14 +92,16 @@ Startup rejects PostgreSQL cluster and WAL locations on 9p and SMB. The status p
 
 ## Verification and release
 
-Pushes to `main` and PRs targeting `main` select checks by change. Routine documentation edits validate links and release notes. Ordinary code changes run formatting, types, workspace tests, the build, dependency auditing, Compose validation and five core browser scenarios. A push to `main` with an untagged version runs full verification. The full Chromium suite runs in three parallel groups with independent databases. Running CI manually on `main` also requests full verification.
+PRs targeting `main` select checks by change. A new revision cancels superseded CI runs for that PR. A push to `main` with an untagged version, or a manual CI run, requests full verification. The full Chromium suite runs in three parallel groups with independent databases.
 
-1. For a release, update the version in the root and all three workspace `package.json` files and in `package-lock.json`. Add a `## X.Y.Z` entry at the top of the [changelog](CHANGELOG.md) with user-facing notes in both languages and any upgrade instructions. Push `main` and wait for CI to pass.
+1. Prepare a release PR. Update the version in the root and all three workspace `package.json` files and in `package-lock.json`. Add a `## X.Y.Z` entry at the top of the [changelog](CHANGELOG.md) with user-facing notes in both languages and any upgrade instructions. Run full verification locally, open the PR, merge it and wait for full CI on the resulting `main` commit.
 2. Open [Actions → Publish release](https://github.com/biuzhaoge/st-vault/actions/workflows/dockerhub.yml) on GitHub. Click **Run workflow** and select `main`. Publishing checks the root version and requires a successful `Full verification` job from the same CI attempt on this repository's exact `main` commit before building images.
 3. Before publishing, each native runner fetches the signed `*-security/main` binary package index for the runtime's Debian suite and compares it with the installed packages in that image. An unavailable index or an installed version behind the security archive stops the release. This covers packages currently listed in the security archive. Historical updates folded into the base distribution and the separately copied Node.js, PostgreSQL and custom-built FFmpeg components require separate review.
 4. After both native runners pass the startup, shutdown and database recovery tests, the workflow publishes the `vX.Y.Z` source tag, the `X.Y.Z` multi-platform Docker Hub tag and the GitHub Release with notes. A release of current `main` also updates Docker Hub's `latest` tag and Overview. If `main` advances during the build, users can still pull the versioned tag.
 
 Release tags stay tied to their original source and image. Rerun the original workflow to recover from a failure. Increment the version for new changes after a successful release. The `DOCKERHUB_TOKEN` Actions secret needs permission to push, update the Overview and delete temporary tags. GitHub Actions retains logs for seven days. Images are distributed through [Docker Hub](https://hub.docker.com/r/biuzhaoge/st-vault).
+
+Schedule fnOS upgrades separately. When an upgrade is requested, record the current image version and mounts, prepare the backups specified in the upgrade notes, then replace the production container with the released version or digest. Preserve the `data` and `media` mounts and verify health, sign-in and playback of an existing recording. A data-format migration requires a matching backup for rollback as described below.
 
 ## Legacy upgrades
 
@@ -97,7 +119,9 @@ Old images cannot read the new format or reverse-apply new writes. Cross-format 
 
 ## Performance limits and diagnostics
 
-Run `node scripts/benchmarks/media-priority.mjs overview` in the isolated QA image for the six-stream comparison. Use the same four-CPU, 2 GiB, `--network none` limits for both versions. Mount the same benchmark scripts and media generator in the previous image and select `overview` for both versions when supported. Use `baseline` for older images without the overview API. Each recorder receives and commits 62 two-second fragments published at 600 ms intervals. Each of 24 cycles opens half a day, one day and one week, then pans half a day and scrolls. Half-day and week timings include first-ready and all-six-ready measurements. The benchmark records total HTTP response bytes. The benchmark also records screenshot claim delay, first fragment commit to JPEG publication, cgroup CPU and block-device counters, and PostgreSQL WAL. Fixture creation and database shutdown are outside the measurement window. The final argument selects one or two simultaneous directory clients. STV_QA_DECODE_FFMPEG can point to the same release decoder in both images. Alternate the order of the images between paired runs. [Linux cgroup counters](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#io-interface-files)
+Run `node scripts/benchmarks/media-priority.mjs overview` in the isolated QA image for the six-stream comparison. Use the same four-CPU, 2 GiB, `--network none` limits for both versions. Mount the same benchmark scripts and media generator in the previous image and select `overview` for both versions when supported. Use `baseline` for older images without the overview API. Each recorder receives and commits 62 two-second fragments published at 600 ms intervals. Each of 24 cycles opens one day, three days and one week, then pans one day and scrolls. One-day and week timings include first-ready and all-six-ready measurements. The benchmark records total HTTP response bytes. The benchmark also records screenshot claim delay, first fragment commit to JPEG publication, cgroup CPU and block-device counters, and PostgreSQL WAL. Fixture creation and database shutdown are outside the measurement window. The second argument selects one or two simultaneous workbench clients. STV_QA_DECODE_FFMPEG can point to the same release decoder in both images. Alternate the order of the images between paired runs. [Linux cgroup counters](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#io-interface-files)
+
+For a 30-plus-stream run, execute `node scripts/benchmarks/media-priority.mjs overview 1 40 2000` in a four-CPU, 2 GiB QA container. The numbers set the workbench client count, recording count and fragment publication interval in milliseconds. The benchmark verifies 62 consecutive fragments for each of the 40 streams and every expected screenshot. A four-CPU integration regression opens 48 viewing sessions alongside 48 recordings, reads media from each and checks that recording continues across an owner handoff. Browser scenarios cover the full monitor wall, same-browser tabs and a second device signing in with the PIN.
 
 Use synthetic data from `scripts/benchmarks`, recording CPU/memory limits, storage, sample sizes, warmup and measurement scope. Logs separate pool wait, SQL execution and RPC round-trip time; do not attribute all waiting to SQL. Run the real-network probes in `scripts/diagnostics` explicitly, separate from the default offline tests.
 

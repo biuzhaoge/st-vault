@@ -23,7 +23,12 @@ export const pendingDeletionSql = `(WITH bounds AS (
   SELECT ?::text AS subject, ?::double precision AS lo, ?::double precision AS hi
 ) SELECT CASE WHEN EXISTS(
   SELECT 1 FROM media_deletions d WHERE d.subject=b.subject AND d.state IN (${unfinishedDeletionStates})
-  AND (d.state IN ('preparing','waiting') OR d.from_ms IS NULL OR d.to_ms IS NULL OR d.to_ms<=d.from_ms
+  AND COALESCE((SELECT CASE
+    WHEN i.from_ms<b.hi AND i.to_ms>b.lo THEN true
+    WHEN i.from_ms-86460000>=b.hi OR i.to_ms+86460000<=b.lo THEN false
+    ELSE (SELECT w."fromMs"<b.hi AND w."toMs">b.lo FROM deletion_range_bounds(i.subject,i.from_ms,i.to_ms,i.cutoff) w)
+    END FROM deletion_range_intents i WHERE i.job=d.id LIMIT 1),
+    d.state IN ('preparing','waiting') OR d.from_ms IS NULL OR d.to_ms IS NULL OR d.to_ms<=d.from_ms
     OR (d.from_ms<b.hi AND d.to_ms>b.lo)
     OR EXISTS(SELECT 1 FROM deletion_units x JOIN recording_units u ON u.id=x.unit
       WHERE x.job=d.id AND u.subject=b.subject AND u.start<b.hi AND u."end">b.lo))

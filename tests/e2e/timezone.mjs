@@ -1,3 +1,4 @@
+import { activeRequest } from './support/active-client.mjs';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { startFixture } from './support/fixture.mjs';
@@ -17,7 +18,8 @@ try {
   );
   await page.goto('http://127.0.0.1:10085');
   assert.equal(
-    (await (await page.request.get('http://127.0.0.1:10085/api/session')).json()).timeZone,
+    (await (await activeRequest(page, 'GET', 'http://127.0.0.1:10085/api/session')).json())
+      .timeZone,
     'America/New_York',
   );
   await page.getByLabel('6 位 PIN', { exact: true }).fill('012345');
@@ -37,11 +39,8 @@ try {
     initial.map((boundary) => clock.format(boundary)),
     ['00:00', '00:00'],
   );
-  assert.equal(
-    await page.getByRole('button', { name: '后12小时', exact: true }).isDisabled(),
-    true,
-  );
-  await page.getByRole('button', { name: '前12小时', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: '后一天', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: '前一天', exact: true }).click();
   const moved = await readView();
   assert.ok(moved[0] < initial[0]);
   await page.reload();

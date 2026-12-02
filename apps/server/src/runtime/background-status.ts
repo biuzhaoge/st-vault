@@ -242,16 +242,8 @@ export function backgroundOverview(input: Input): BackgroundTask[] {
   ];
   const byId = new Map(tasks.map((task) => [task.id, task]));
   for (const task of input.tasks) {
-    const job = input.clock.find(
-      (item) =>
-        item.name ===
-        (
-          { 'avatar-sync': 'subject-avatars', 'run-heartbeat': 'run-heartbeat' } as Record<
-            string,
-            string
-          >
-        )[task.id],
-    );
+    const job =
+      task.id === 'run-heartbeat' ? input.clock.find((item) => item.name === task.id) : undefined;
     byId.set(task.id, {
       ...task,
       nextRunAtMs:

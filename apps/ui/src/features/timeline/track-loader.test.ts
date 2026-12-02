@@ -48,6 +48,36 @@ it('keeps overlapping data available without marking an expanded viewport ready'
     loader.close();
   }
 });
+it('suspends active background reads while retaining ready rows for the next foreground plan', async () => {
+  const signals: AbortSignal[] = [];
+  const loader = new TrackLoader(async (ids, p, signal) => {
+    signals.push(signal);
+    if (signals.length === 2) {
+      await new Promise<void>((_, reject) =>
+        signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+          once: true,
+        }),
+      );
+    }
+    return ids.map((id) => ({ subjectId: id, data: row(id, p.fromMs, p.toMs) }));
+  }, vi.fn());
+  try {
+    loader.update(plan(['ready']));
+    await tick();
+    loader.update(plan(['ready', 'cold']));
+    await tick();
+    loader.suspend();
+    await tick();
+    expect(signals[1].aborted).toBe(true);
+    expect(loader.get('ready', 0, 1000)).toBeDefined();
+    loader.update(plan(['ready', 'cold']));
+    await tick();
+    expect(signals).toHaveLength(3);
+    expect(loader.get('cold', 0, 1000)).toBeDefined();
+  } finally {
+    loader.close();
+  }
+});
 it('holds reads during fast scroll, keeps loaded data and resumes with the latest visible rows', async () => {
   const signals: AbortSignal[] = [];
   const fetch = vi.fn(async (ids: string[], p: TrackPlan, signal: AbortSignal) => {
@@ -703,6 +733,28 @@ it('renders a stale published empty tile immediately and retries it without ligh
   } finally {
     loader.close();
     vi.useRealTimers();
+  }
+});
+it('keeps the retained layout but applies a confirmed visible-unit window from an unpublished replacement', async () => {
+  const old = row('a');
+  const extent = { fromMs: 0, toMs: 1000 };
+  old.coverage.buckets = [{ ...extent, coveredMs: 1000, segmentCount: 1 }];
+  const dirty = row('a');
+  const observed = { ...extent, revision: 4, spans: [] };
+  dirty.coverage.visibleUnitRanges = [observed];
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce([{ subjectId: 'a', data: old }])
+    .mockResolvedValueOnce([{ subjectId: 'a', data: { ...dirty, pendingRanges: [extent] } }]);
+  const loader = new TrackLoader(fetch, vi.fn());
+  try {
+    loader.update(plan(['a']));
+    await tick();
+    loader.invalidate(['a']);
+    await tick();
+    expect(loader.get('a', 0, 1000)?.coverage.visibleUnitRanges).toEqual([observed]);
+  } finally {
+    loader.close();
   }
 });
 it('immediately stitches previously displayed windows before loading an expanded viewport', async () => {

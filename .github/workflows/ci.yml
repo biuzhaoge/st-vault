@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -23,9 +27,7 @@ jobs:
         run: node scripts/ci-plan.mjs
       - name: Check documentation links and release notes
         if: steps.plan.outputs.scope == 'docs'
-        run: |
-          node scripts/check-repository.mjs --docs
-          VERSION="$(node -p 'require("./package.json").version')" node scripts/dockerhub-release.mjs notes "$RUNNER_TEMP/notes.md"
+        run: npm run check:docs
   verify:
     needs: plan
     if: needs.plan.outputs.scope != 'docs'
@@ -37,11 +39,13 @@ jobs:
           persist-credentials: false
       - run: docker compose config --quiet
       - run: docker build --target qa -t st-vault:qa -f deploy/Dockerfile .
-      - run: docker run --rm --network none st-vault:qa npm run check
-      - run: docker run --rm --entrypoint npm st-vault:qa audit --omit=dev --audit-level=high
-      - name: Smoke test the main user flows
+      - name: Check code and smoke test the main user flows
         if: needs.plan.outputs.scope == 'smoke'
-        run: docker run --rm --network none --shm-size=1g st-vault:qa npm run test:browser -- --smoke
+        run: docker run --rm --network none --shm-size=1g st-vault:qa npm run check:pr
+      - name: Check code alongside the full browser matrix
+        if: needs.plan.outputs.scope == 'full'
+        run: docker run --rm --network none st-vault:qa npm run check
+      - run: docker run --rm --entrypoint npm st-vault:qa audit --omit=dev --audit-level=high
   browser:
     needs: plan
     if: needs.plan.outputs.scope == 'full'

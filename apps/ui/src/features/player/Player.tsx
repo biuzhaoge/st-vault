@@ -98,6 +98,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(
 ): JSX.Element {
   const root = useRef<HTMLElement>(null),
     slots = useRef<(MediaSlotHandle | null)[]>([null, null]);
+  const fullscreenButton = useRef<HTMLButtonElement>(null);
+  const restoreFullscreenFocus = useRef(false);
   const heldSeek = useRef<number | null>(null);
   const [bank, setBank] = useState<Bank>({
     sources: [source, null],
@@ -363,17 +365,17 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(
             slotErrors.current.set('preparation', tr('下一段录像读取失败，请重新选取时间范围。'));
       });
   }
-  useEffect(() => {
-    const changed = (): void => setFullscreen(document.fullscreenElement === root.current);
-    document.addEventListener('fullscreenchange', changed);
-    return () => document.removeEventListener('fullscreenchange', changed);
-  }, []);
   async function toggleFullscreen(): Promise<void> {
     try {
       setControlError('');
       if (document.fullscreenElement === root.current) await document.exitFullscreen();
-      else await root.current?.requestFullscreen();
+      else if (root.current) {
+        // Enter and exit can both finish before Chromium dispatches either change event.
+        restoreFullscreenFocus.current = true;
+        await root.current.requestFullscreen();
+      }
     } catch {
+      restoreFullscreenFocus.current = false;
       setControlError(tr('无法切换全屏'));
     }
   }
@@ -433,7 +435,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
   const press = usePressVisibility({
     controls: controlsPinned || keyboardFocus || chromeVisible,
-    heading: chromeVisible,
+    heading: keyboardFocus || chromeVisible,
   });
   const visible = press.value.controls;
   const seekKey = useRef<(direction: -1 | 1) => boolean>(() => false);
@@ -503,9 +505,30 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(
     );
   };
   useEffect(() => {
-    // Fullscreen changes move regions under a stationary pointer.
-    updateHover(lastPointer.current);
-  }, [fullscreen]);
+    let frame: number | undefined;
+    const changed = (): void => {
+      const active = document.fullscreenElement;
+      setFullscreen(!!active && active === root.current);
+      if (active === root.current && active) restoreFullscreenFocus.current = true;
+      if (!restoreFullscreenFocus.current) return;
+      updateHover(lastPointer.current);
+      if (active) return;
+      restoreFullscreenFocus.current = false;
+      activity.current?.wake();
+      frame = requestAnimationFrame(() => {
+        if (document.fullscreenElement) return;
+        const button = fullscreenButton.current;
+        if (button && !button.disabled) button.focus({ preventScroll: true });
+        if (!button || document.activeElement !== button)
+          root.current?.focus({ preventScroll: true });
+      });
+    };
+    document.addEventListener('fullscreenchange', changed);
+    return () => {
+      document.removeEventListener('fullscreenchange', changed);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, []);
   return (
     <section
       ref={root}
@@ -808,6 +831,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(
               )}
               {tools}
               <button
+                ref={fullscreenButton}
                 className="player-control fullscreen-button"
                 aria-label={fullscreen ? tr('退出全屏') : tr('全屏播放')}
                 title={fullscreen ? tr('退出全屏') : tr('全屏播放')}

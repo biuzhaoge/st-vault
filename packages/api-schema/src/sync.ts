@@ -15,7 +15,7 @@ export const maxTimelineSubjectIds = 64;
 
 export interface SyncChange {
   topics: SyncTopic[];
-  /** Applies to the timeline topic only. An omitted scope invalidates the entire topic. */
+  /** Scope of timeline/seen, or of a standalone personal commit. A mixed heartbeat's personal revision is global. */
   timelineSubjectIds?: readonly string[];
   timelineWindow?: { fromMs: number; toMs: number };
   timelineRanges?: readonly { subjectId: string; fromMs: number; toMs: number }[];

@@ -92,9 +92,10 @@ export function registerSystem(app: FastifyInstance, options: SystemOptions): vo
         error: 'task_status_unavailable',
       })),
     );
-  const inspectTasks = () => {
+  const inspectTasks = (detailed: boolean) => {
     const archiveFallback: BackgroundTask[] = [
       { id: 'archive-index', group: 'processing', state: 'disabled' },
+      { id: 'timeline-index-migration', group: 'processing', state: 'disabled' },
       { id: 'favorite-materialization', group: 'processing', state: 'disabled' },
       { id: 'library-checkpoint', group: 'protection', state: 'disabled' },
       { id: 'orphan-sweep', group: 'processing', state: 'disabled' },
@@ -106,28 +107,34 @@ export function registerSystem(app: FastifyInstance, options: SystemOptions): vo
     ];
     const read = () =>
       Promise.all([
-        readStatus<SnapshotJobsStatus | null>(
-          'snapshots',
-          () => previews.jobs?.() ?? Promise.resolve(null),
-          {
-            mode: 'unavailable',
-            pending: 0,
-            failed: 0,
-            completed: 0,
-            averageMs: 0,
-            error: 'task_status_unavailable',
-          },
-        ),
-        readTasks(
-          'archive',
-          () => archive.backgroundTasks?.() ?? Promise.resolve(archiveFallback),
-          archiveFallback,
-        ),
-        readTasks(
-          'previews',
-          () => previews.backgroundTasks?.() ?? Promise.resolve(previewFallback),
-          previewFallback,
-        ),
+        detailed
+          ? readStatus<SnapshotJobsStatus | null>(
+              'snapshots',
+              () => previews.jobs?.() ?? Promise.resolve(null),
+              {
+                mode: 'unavailable',
+                pending: 0,
+                failed: 0,
+                completed: 0,
+                averageMs: 0,
+                error: 'task_status_unavailable',
+              },
+            )
+          : null,
+        detailed
+          ? readTasks(
+              'archive',
+              () => archive.backgroundTasks?.() ?? Promise.resolve(archiveFallback),
+              archiveFallback,
+            )
+          : [],
+        detailed
+          ? readTasks(
+              'previews',
+              () => previews.backgroundTasks?.() ?? Promise.resolve(previewFallback),
+              previewFallback,
+            )
+          : [],
         readStatus<MediaDeletionQueue | null>(
           'deletions',
           async () => {
@@ -140,7 +147,7 @@ export function registerSystem(app: FastifyInstance, options: SystemOptions): vo
       ]);
     return archive.withBackgroundReads?.(read) ?? read();
   };
-  let taskReading: ReturnType<typeof inspectTasks> | undefined;
+  const taskReadings = new Map<boolean, ReturnType<typeof inspectTasks>>();
   const retries = new Map<SystemRetryTarget, SystemRetry>();
   const retryDeletions = async (): Promise<void> => {
     if (!archive.retryDeletions) return;
@@ -267,11 +274,13 @@ export function registerSystem(app: FastifyInstance, options: SystemOptions): vo
       );
     return reply.code(202).send(attempt);
   });
-  async function readSystem() {
+  async function readSystem(detailed = true) {
     const settings = options.settings?.get() ?? defaultRuntimeSettings;
-    taskReading ??= inspectTasks().finally(() => {
-      taskReading = undefined;
-    });
+    let taskReading = taskReadings.get(detailed);
+    if (!taskReading) {
+      taskReading = inspectTasks(detailed).finally(() => taskReadings.delete(detailed));
+      taskReadings.set(detailed, taskReading);
+    }
     const [snapshotJobs, archiveTasks, previewTasks, deletionQueue] = await taskReading;
     const deletions = deletionQueue?.jobs ?? null;
     const capturedAtMs = now(),
@@ -322,8 +331,11 @@ export function registerSystem(app: FastifyInstance, options: SystemOptions): vo
       },
     };
   }
-  app.get('/api/system', async (_request, reply) => {
-    const status = await readSystem();
+  app.get('/api/system', async (request, reply) => {
+    reply.header('cache-control', 'private, no-store');
+    const detailed = request.headers['x-stv-system-view'] !== 'summary';
+    const status = await readSystem(detailed);
+    if (!detailed) return reply.send(status);
     const plan = retryPlan(status);
     return reply.send({
       ...status,

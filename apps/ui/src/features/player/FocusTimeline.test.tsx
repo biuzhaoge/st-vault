@@ -26,6 +26,7 @@ vi.mock('react', async (importOriginal) => ({
 vi.mock('../../shared/lib/sync', () => ({ useSyncRefresh: vi.fn(), useDisplayClock: vi.fn() }));
 vi.mock('../../shared/lib/api', () => ({ request: vi.fn() }));
 vi.mock('../../design/use-layout-motion', () => ({ useLayoutMotion: () => undefined }));
+vi.mock('../../design/use-reduced-motion', () => ({ useReducedMotion: () => false }));
 afterEach(() => {
   clearDeletionProjections();
   vi.useRealTimers();
@@ -149,6 +150,7 @@ it('delegates playback slider keys to the player dispatcher instead of owning a 
     .flat()
     .find((child) => child.props.className === 'focus-lane')!;
   expect(lane.props['data-player-seek']).toBe('true');
+  expect(lane.props['aria-valuetext']).toMatch(/1970.*08:00:11$/);
   expect(lane.props.onKeyDown).toBeUndefined();
 });
 it('renders the playback lane without reserving a date or ruler row', () => {

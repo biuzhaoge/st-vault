@@ -34,11 +34,11 @@ it.each([
   expect(restoreViewWindow(end, DAY_MS, end + DAY_MS, first)).toEqual(view);
   expect(calendarDivisions(start, end)).toHaveLength(divisions);
   expect(rulerDays(start, end)).toHaveLength(1);
-  const noon = slotTime(calendarSlot(start) + 1);
-  expect(clockLabel(noon)).toBe('12:00:00');
+  const nextDay = slotTime(calendarSlot(start) + 1);
+  expect(clockLabel(nextDay)).toBe('00:00:00');
   expect(calendarEnd(start + 3600000)).toBe(end);
-  expect(calendarEnd(noon)).toBe(end);
-  expect(moveWindow(view, 1, first, end + DAY_MS).fromMs).toBe(noon);
+  expect(nextDay).toBe(end);
+  expect(moveWindow(view, 1, first, end + DAY_MS).fromMs).toBe(end);
 });
 it('preserves seven calendar days across the fall-back week', () => {
   setTimeZone('America/New_York');

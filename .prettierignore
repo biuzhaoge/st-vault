@@ -1,4 +1,5 @@
 .local/
+.agents/skills/
 .workbuddy/
 data/
 media/

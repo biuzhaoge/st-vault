@@ -38,7 +38,7 @@ it('offers disconnect to recover an unfinished activation even without an active
   state.reads = 0;
   const html = renderToStaticMarkup(
     <AccountTools
-      onImported={() => Promise.resolve()}
+      onMembershipChange={() => undefined}
       open
       onToggle={() => undefined}
       onClose={() => undefined}
@@ -53,7 +53,7 @@ it('keeps account actions available during a background sync and hides the cooki
   state.connected = true;
   const html = renderToStaticMarkup(
     <AccountTools
-      onImported={() => Promise.resolve()}
+      onMembershipChange={() => undefined}
       open
       onToggle={() => undefined}
       onClose={() => undefined}

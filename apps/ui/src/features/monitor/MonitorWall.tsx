@@ -4,13 +4,14 @@ import { Icon } from '../../design/Icon';
 import { tr } from '../../shared/lib/i18n';
 import { visibleSubjects } from '../directory/subjects';
 import { MonitorCoverRefresh, MonitorTile } from './MonitorTile';
+import { MonitorProgress } from './monitor-progress';
 import type { StopMonitorStream } from './monitor-stream';
 import { monitorGrid, MONITOR_GAP } from './wall-grid';
 import './monitor-wall.css';
 
 interface Props {
   subjects: Subject[];
-  onClose: (released: Promise<void>) => void;
+  onClose: () => void;
   onUnauthorized: () => void;
   returnRequested?: boolean;
 }
@@ -54,8 +55,8 @@ export function MonitorWall({
   const returnToWorkbench = useCallback((): void => {
     if (returning.current) return;
     returning.current = true;
-    // Playback restoration still needs the released capacity. The view itself doesn't.
-    onClose(releaseMonitorStreams(streams.current));
+    void releaseMonitorStreams(streams.current);
+    onClose();
   }, [onClose]);
   useEffect(() => {
     if (returnRequested) returnToWorkbench();
@@ -107,16 +108,18 @@ export function MonitorWall({
                 : undefined
             }
           >
-            <MonitorCoverRefresh enabled>
-              {online.map((subject) => (
-                <MonitorTile
-                  key={subject.id}
-                  subject={subject}
-                  onUnauthorized={onUnauthorized}
-                  registerStream={registerStream}
-                />
-              ))}
-            </MonitorCoverRefresh>
+            <MonitorProgress onUnauthorized={onUnauthorized}>
+              <MonitorCoverRefresh enabled>
+                {online.map((subject) => (
+                  <MonitorTile
+                    key={subject.id}
+                    subject={subject}
+                    onUnauthorized={onUnauthorized}
+                    registerStream={registerStream}
+                  />
+                ))}
+              </MonitorCoverRefresh>
+            </MonitorProgress>
           </div>
         )}
       </div>

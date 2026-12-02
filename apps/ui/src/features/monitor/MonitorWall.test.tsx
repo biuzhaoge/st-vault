@@ -13,6 +13,7 @@ vi.mock('react', async (importOriginal) => ({
 }));
 vi.mock('../../shared/lib/sync', () => ({
   useSyncClock: vi.fn(),
+  useSyncRefresh: vi.fn(),
 }));
 vi.mock('./MonitorTile', async (importOriginal) => ({
   ...(await importOriginal<typeof TileModule>()),

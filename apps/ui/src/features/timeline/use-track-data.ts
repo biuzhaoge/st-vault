@@ -1,3 +1,4 @@
+import { usePageVisible } from '../../shared/lib/page-visibility';
 import { asRow } from './track-preview';
 import { startTransition, useEffect, useReducer, useRef, useState } from 'react';
 import type { SyncTopic } from '@st-vault/api-schema';
@@ -8,9 +9,10 @@ import { TrackLoader, type TrackPlan } from './track-loader';
 import { readWorkbench } from './workbench-read';
 import { DirectoryBlocks } from './directory-blocks';
 
-const trackTopics: SyncTopic[] = ['timeline', 'subjects', 'personal', 'seen'];
+const trackTopics: SyncTopic[] = ['timeline', 'personal', 'seen'];
 
 export function useTrackData(plan: Omit<TrackPlan, 'revision'>): TrackLoader {
+  const visiblePage = usePageVisible();
   const [revision, setRevision] = useState(0);
   const [, changed] = useReducer((value: number) => value + 1, 0),
     loader = useRef<TrackLoader | null>(null);
@@ -36,8 +38,18 @@ export function useTrackData(plan: Omit<TrackPlan, 'revision'>): TrackLoader {
   latest.current = plan;
   const visible = plan.visible.join('|');
   useEffect(() => {
-    loader.current!.update({ ...latest.current, revision });
-  }, [visible, plan.fromMs, plan.toMs, plan.buckets, plan.stepMs, plan.paused, revision]);
+    if (visiblePage) loader.current!.update({ ...latest.current, revision });
+    else loader.current!.suspend();
+  }, [
+    visiblePage,
+    visible,
+    plan.fromMs,
+    plan.toMs,
+    plan.buckets,
+    plan.stepMs,
+    plan.paused,
+    revision,
+  ]);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;

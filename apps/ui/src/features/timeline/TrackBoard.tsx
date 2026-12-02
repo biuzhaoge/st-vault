@@ -11,11 +11,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type CSSProperties,
 } from 'react';
 import { directoryStepMs, subjectDirectory, type Subject } from '@st-vault/api-schema';
-import { formatDateTime } from './timeline';
+import { clockLabel, dayLabel } from '../../shared/lib/date-label';
 import {
   DAY_MS,
   aggregateWindow,
@@ -58,10 +59,12 @@ import { hoverMediaTime } from './hover-preview';
 import { fullCalendar, type ArchiveCalendar, type TimelineScale } from './archive-calendar';
 
 import type { RowAnchor } from '../player/row-anchor';
+import type { PlaybackClock } from '../player/playback-clock';
 export type { RowAnchor } from '../player/row-anchor';
 const PAN_LAYERS =
   '.track-lane > .timeline-scene, .timeline-grid > .timeline-scene, .time-ruler-row .timeline-ruler > .timeline-scene, .selection-timeline > .timeline-scene';
 const SCROLL_SETTLE_MS = 120;
+const SELECTION_HIT_SIZE = 32;
 const TrackGrid = memo(function TrackGrid({
   fromMs,
   toMs,
@@ -116,6 +119,7 @@ const SelectionOverlay = forwardRef<
     fromMs: number;
     toMs: number;
     count: number;
+    widthPx: number;
     timelineStartMs: number;
     nowMs: number;
     scale: TimelineScale;
@@ -131,6 +135,7 @@ const SelectionOverlay = forwardRef<
     fromMs,
     toMs,
     count,
+    widthPx,
     timelineStartMs,
     nowMs,
     scale,
@@ -146,7 +151,10 @@ const SelectionOverlay = forwardRef<
     shownId = draft?.id ?? selectedId;
   const selectionLeft = 100 * scale.position(shownSelection.fromMs),
     selectionRight = 100 * scale.position(shownSelection.toMs);
-  const selectedIndex = subjects.findIndex((subject) => subject.id === (shownId ?? selectedId));
+  const selectedIndex = useMemo(
+    () => (shownId === null ? -1 : subjects.findIndex((subject) => subject.id === shownId)),
+    [subjects, shownId],
+  );
   const selectionVisible =
     shownId !== null &&
     selectedIndex >= 0 &&
@@ -155,6 +163,14 @@ const SelectionOverlay = forwardRef<
     shownSelection.toMs > fromMs - DAY_MS &&
     shownSelection.fromMs < toMs + DAY_MS;
   const selectionInView = selectionVisible && selectionRight > 0 && selectionLeft < 100;
+  // Endpoints keep their exact times. Only the transparent input targets move
+  // inward at the viewport limits, or share the row vertically on very short recordings.
+  const startPx = (widthPx * selectionLeft) / 100;
+  const endPx = (widthPx * selectionRight) / 100;
+  const hitLeft = (x: number) =>
+    Math.max(0, Math.min(widthPx - SELECTION_HIT_SIZE, x - SELECTION_HIT_SIZE / 2));
+  const startHit = hitLeft(startPx);
+  const endHit = hitLeft(endPx);
   const limits = draft?.keyboardOrigin
     ? { fromMs: Math.max(fromMs, timelineStartMs), toMs: Math.min(toMs, nowMs) }
     : { fromMs: timelineStartMs, toMs: nowMs };
@@ -174,6 +190,7 @@ const SelectionOverlay = forwardRef<
             role="region"
             aria-label={tr('取画面选区')}
             data-selected-subject={shownId ?? ''}
+            data-split-edges={endHit - startHit < SELECTION_HIT_SIZE || undefined}
             data-motion-key="selection"
             data-from={shownSelection.fromMs}
             data-to={shownSelection.toMs}
@@ -192,82 +209,110 @@ const SelectionOverlay = forwardRef<
           >
             {(!draft || draft.keyboardOrigin) &&
               selectionVisible &&
-              (['from', 'to'] as const).map((edge) => (
-                <button
-                  key={edge}
-                  className={`selection-edge ${edge}`}
-                  data-edge={edge}
-                  role="slider"
-                  tabIndex={selectionInView ? 0 : -1}
-                  aria-label={edge === 'from' ? tr('选区起点') : tr('选区终点')}
-                  aria-valuemin={edge === 'from' ? limits.fromMs : shownSelection.fromMs + 1}
-                  aria-valuemax={edge === 'from' ? shownSelection.toMs - 1 : limits.toMs}
-                  aria-valuenow={edge === 'from' ? shownSelection.fromMs : shownSelection.toMs}
-                  aria-valuetext={formatDateTime(
-                    edge === 'from' ? shownSelection.fromMs : shownSelection.toMs,
-                  )}
-                  onKeyDown={(event) => {
-                    if (event.altKey || event.ctrlKey || event.metaKey) return;
-                    const subject = subjects[selectedIndex];
-                    if (draft?.keyboardOrigin && ['Escape', 'Enter'].includes(event.key)) {
+              (['from', 'to'] as const).map((edge) => {
+                const isStart = edge === 'from';
+                const value = isStart ? shownSelection.fromMs : shownSelection.toMs;
+                return (
+                  <button
+                    key={edge}
+                    className={`selection-edge ${edge}`}
+                    data-edge={edge}
+                    hidden={isStart ? selectionLeft < 0 : selectionRight > 100}
+                    style={{
+                      left: (isStart ? startHit : endHit) - startPx,
+                      width: SELECTION_HIT_SIZE,
+                    }}
+                    role="slider"
+                    tabIndex={selectionInView ? 0 : -1}
+                    aria-label={isStart ? tr('选区起点') : tr('选区终点')}
+                    aria-valuemin={isStart ? limits.fromMs : shownSelection.fromMs + 1}
+                    aria-valuemax={isStart ? shownSelection.toMs - 1 : limits.toMs}
+                    aria-valuenow={value}
+                    aria-valuetext={`${dayLabel(value)} ${clockLabel(value)}`}
+                    onKeyDown={(event) => {
+                      if (event.altKey || event.ctrlKey || event.metaKey) return;
+                      const subject = subjects[selectedIndex];
+                      if (draft?.keyboardOrigin && ['Escape', 'Enter'].includes(event.key)) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (event.repeat) return;
+                        onDraft(null);
+                        const origin = draft.keyboardOrigin.isConnected
+                          ? draft.keyboardOrigin
+                          : event.currentTarget.closest<HTMLElement>('.track-table-scroll');
+                        origin?.focus({ preventScroll: true });
+                        if (event.key === 'Enter') onCommit(subject, shownSelection);
+                        return;
+                      }
+                      const min = isStart ? limits.fromMs : shownSelection.fromMs + 1;
+                      const max = isStart ? shownSelection.toMs - 1 : limits.toMs;
+                      const step = event.shiftKey ? 60000 : 1000;
+                      const keys: Record<string, number> = {
+                        ArrowLeft: value - step,
+                        ArrowRight: value + step,
+                        ArrowDown: value - step,
+                        ArrowUp: value + step,
+                        Home: min,
+                        End: max,
+                        PageDown: value - 3600000,
+                        PageUp: value + 3600000,
+                      };
+                      if (!Object.hasOwn(keys, event.key)) return;
                       event.preventDefault();
                       event.stopPropagation();
-                      if (event.repeat) return;
-                      onDraft(null);
-                      const origin = draft.keyboardOrigin.isConnected
-                        ? draft.keyboardOrigin
-                        : event.currentTarget.closest<HTMLElement>('.track-table-scroll');
-                      origin?.focus({ preventScroll: true });
-                      if (event.key === 'Enter') onCommit(subject, shownSelection);
-                      return;
-                    }
-                    const isStart = edge === 'from';
-                    const value = isStart ? shownSelection.fromMs : shownSelection.toMs;
-                    const min = isStart ? limits.fromMs : shownSelection.fromMs + 1;
-                    const max = isStart ? shownSelection.toMs - 1 : limits.toMs;
-                    const step = event.shiftKey ? 60000 : 1000;
-                    const keys: Record<string, number> = {
-                      ArrowLeft: value - step,
-                      ArrowRight: value + step,
-                      ArrowDown: value - step,
-                      ArrowUp: value + step,
-                      Home: min,
-                      End: max,
-                      PageDown: value - 3600000,
-                      PageUp: value + 3600000,
-                    };
-                    if (!Object.hasOwn(keys, event.key)) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    const target = keys[event.key];
-                    const shifted =
-                      event.key === 'Home' || event.key === 'End'
-                        ? scale.restore(scale.coordinate(target), isStart ? 'later' : 'earlier')
-                        : scale.shift(value, target - value);
-                    const next = Math.max(min, Math.min(max, shifted));
-                    if (next === value) return;
-                    const range = { ...shownSelection, [isStart ? 'fromMs' : 'toMs']: next };
-                    if (draft?.keyboardOrigin) onDraft({ ...draft, range });
-                    else onCommit(subject, range);
-                  }}
-                >
-                  <i />
-                </button>
-              ))}
+                      const target = keys[event.key];
+                      const shifted =
+                        event.key === 'Home' || event.key === 'End'
+                          ? scale.restore(scale.coordinate(target), isStart ? 'later' : 'earlier')
+                          : scale.shift(value, target - value);
+                      const next = Math.max(min, Math.min(max, shifted));
+                      if (next === value) return;
+                      const range = { ...shownSelection, [isStart ? 'fromMs' : 'toMs']: next };
+                      if (draft?.keyboardOrigin) onDraft({ ...draft, range });
+                      else onCommit(subject, range);
+                    }}
+                  />
+                );
+              })}
           </div>
         </div>
       </div>
     </div>
   );
 });
+function TrackPlayhead({
+  clock,
+  scale,
+  widthPx,
+}: {
+  clock: PlaybackClock;
+  scale: TimelineScale;
+  widthPx: number;
+}): JSX.Element | null {
+  // A day-wide rail only changes when playback crosses a screen pixel.
+  const pixel = () => {
+    const at = clock.snapshot();
+    if (at === null || scale.duration <= 0 || scale.hidden(at)) return null;
+    const position = scale.position(at);
+    return position >= 0 && position <= 1 ? Math.round(position * widthPx) : null;
+  };
+  const x = useSyncExternalStore(clock.subscribe, pixel, pixel);
+  return x === null ? null : (
+    <i
+      className="track-playhead"
+      aria-hidden="true"
+      style={{ left: `clamp(1px, ${x}px, calc(100% - 1px))` }}
+    />
+  );
+}
 const TrackRow = memo(function TrackRow({
   subject,
   rowNumber,
   data,
   sweepId,
+  playbackClock,
   trackState,
   selected,
-  selecting,
   coverRevision,
   presentationView,
   revealDelayMs,
@@ -284,9 +329,9 @@ const TrackRow = memo(function TrackRow({
   rowNumber: number;
   data: TrackData | undefined;
   sweepId: string;
+  playbackClock?: PlaybackClock;
   trackState: 'ready' | 'idle' | 'failed' | 'loading';
   selected: boolean;
-  selecting: boolean;
   coverRevision: number;
   presentationView: string;
   revealDelayMs: number;
@@ -324,10 +369,7 @@ const TrackRow = memo(function TrackRow({
     ? subject.archiveReason === 'account_disabled'
     : subject.archiveReason === undefined;
   return (
-    <div
-      className={`track-row${selected ? ' selected' : ''}${selecting ? ' is-selecting' : ''}`}
-      data-subject-id={subject.id}
-    >
+    <div className={`track-row${selected ? ' selected' : ''}`} data-subject-id={subject.id}>
       <div className={`track-label status-cell-${status}`}>
         <div className="directory-row-index">
           {archived ? (
@@ -394,6 +436,7 @@ const TrackRow = memo(function TrackRow({
               scale={scale}
             />
           )}
+          {playbackClock && <TrackPlayhead clock={playbackClock} scale={scale} widthPx={widthPx} />}
         </div>
         {trackState === 'failed' && <small className="track-placeholder">{tr('读取失败')}</small>}
       </div>
@@ -404,6 +447,7 @@ export function TrackBoard({
   subjects,
   filterKey = '',
   selectedId,
+  playbackClock,
   fromMs,
   toMs,
   selection,
@@ -430,6 +474,7 @@ export function TrackBoard({
   subjects: Subject[];
   filterKey?: string;
   selectedId: string | null;
+  playbackClock?: PlaybackClock;
   fromMs: number;
   toMs: number;
   selection: ViewWindow;
@@ -467,9 +512,7 @@ export function TrackBoard({
   const gesture = useRef<TrackGestureSession | null>(null);
   const draft = useRef<SelectionDraft | null>(null);
   const overlay = useRef<SelectionOverlayHandle | null>(null);
-  const [selectingId, setSelectingId] = useState<string | null>(null);
   const setDraft = (value: SelectionDraft | null): void => {
-    if (draft.current?.id !== value?.id) setSelectingId(value?.id ?? null);
     draft.current = value;
     overlay.current?.update(value);
   };
@@ -629,12 +672,13 @@ export function TrackBoard({
   );
 
   // The calendar includes today's remaining empty hours. Keep its full range:
-  // clipping only the right edge to now can invert an upcoming half-day window.
+  // clipping only the right edge to now can invert an upcoming date.
   const { fromMs: queryFrom, toMs: queryTo } = aggregateWindow({ fromMs, toMs }, 5000);
-  const buckets = directoryBucketCount(scale.duration);
+  const days = calendar.visibleSpan(fromMs, toMs) / DAY_MS;
+  const buckets = directoryBucketCount(scale.duration, days);
   const sweepId = useId();
   const trackPlan = {
-    stepMs: directoryStepMs(scale.duration),
+    stepMs: directoryStepMs(days),
     visible: visibleIds,
     fromMs: queryFrom,
     toMs: queryTo,
@@ -652,8 +696,7 @@ export function TrackBoard({
     liveCoverRefreshMs,
   );
   const rows = subjects.slice(start, end);
-  const targetAt = (element: HTMLElement, clientX: number): number => {
-    const box = element.getBoundingClientRect();
+  const targetAt = (box: DOMRect, clientX: number): number => {
     return Math.round(
       scale.at(Math.max(0, Math.min(1, (clientX - box.left) / Math.max(1, box.width)))),
     );
@@ -717,9 +760,11 @@ export function TrackBoard({
     const controller = new AbortController();
     commitRequest.current = controller;
     selectionGeneration.current++;
-    const coverage = trackData.get(subject.id, fromMs, toMs)?.coverage;
-    const known = coverage && coverage.fromMs <= range.fromMs && coverage.toMs >= range.toMs;
-    const preview = known ? snapCoverageRange(range, coverage) : null;
+    const row = trackData.get(subject.id, fromMs, toMs);
+    const unpublished = row?.pendingRanges?.some(
+      (r) => r.fromMs < range.toMs && r.toMs > range.fromMs,
+    );
+    const preview = snapCoverageRange(range, unpublished ? undefined : row?.coverage);
     setDraft(preview ? { id: subject.id, range: preview } : null);
     // Cached coverage previews the release immediately; the archive may have
     // committed fresh media since that cache was read, including into an empty window.
@@ -808,12 +853,13 @@ export function TrackBoard({
             event.currentTarget.focus({ preventScroll: true });
           }
           const edge = target.closest<HTMLElement>('[data-edge]')?.dataset.edge ?? null;
+          const box = ruler.getBoundingClientRect();
           const at =
             edge === 'from'
               ? currentSelection.fromMs
               : edge === 'to'
                 ? currentSelection.toMs
-                : targetAt(ruler, event.clientX);
+                : targetAt(box, event.clientX);
           const currentWindow = { fromMs, toMs };
           gesture.current = new TrackGestureSession({
             id,
@@ -821,7 +867,7 @@ export function TrackBoard({
             x: event.clientX,
             y: event.clientY,
             at,
-            width: ruler.getBoundingClientRect().width,
+            width: box.width,
             scrollTop: event.currentTarget.scrollTop,
             nativeScroll,
             window: currentWindow,
@@ -837,61 +883,55 @@ export function TrackBoard({
           if (!current) {
             if (event.pointerType === 'touch') return;
             const target = event.target as Element;
+            const handle = target.closest<HTMLElement>('.range-selection');
             const id =
-              target.closest<HTMLElement>('.track-row')?.dataset.subjectId ??
-              (target.closest('.range-selection') ? selectedId : null);
-            const subject = subjectsRef.current.find((item) => item.id === id);
-            const ruler = headerViewport.current?.querySelector<HTMLElement>('.timeline-ruler');
-            const lane = target.closest('.track-lane,.range-selection');
-            const row =
-              id && lane
+              handle?.dataset.selectedSubject ??
+              target.closest<HTMLElement>('.track-row')?.dataset.subjectId;
+            const lane =
+              handle && id
                 ? event.currentTarget.querySelector<HTMLElement>(
-                    `.track-row[data-subject-id="${CSS.escape(id)}"]`,
+                    `.track-row[data-subject-id="${CSS.escape(id)}"] .track-lane`,
                   )
-                : null;
-            const recording = row?.querySelector('.recording-line')?.getBoundingClientRect();
-            const track = row?.querySelector('.track-lane')?.getBoundingClientRect();
-            const viewport =
-              recording && track ? event.currentTarget.getBoundingClientRect() : null;
-            const bounds =
-              recording && track && viewport
-                ? {
-                    left: Math.max(8, track.left, viewport.left),
-                    right: Math.min(window.innerWidth - 8, track.right, viewport.right),
-                    top: Math.max(0, recording.top, viewport.top),
-                    bottom: Math.min(window.innerHeight, recording.bottom, viewport.bottom),
-                  }
-                : null;
-            const coverage = id ? trackData.get(id, fromMs, toMs)?.coverage : undefined;
-            const at =
-              subject &&
-              ruler &&
-              lane &&
-              bounds &&
-              event.clientY >= bounds.top &&
-              event.clientY < bounds.bottom &&
-              coverage &&
-              scale.duration > 0
-                ? hoverMediaTime(
-                    coverage.buckets,
-                    targetAt(ruler, event.clientX),
-                    scale.duration / ruler.getBoundingClientRect().width,
-                  )
-                : null;
-            hoverPreview.current?.show(
-              subject && at !== null && bounds
-                ? {
-                    id: subject.id,
-                    at,
-                    revision: coverage!.revision,
-                    x: event.clientX,
-                    y: event.clientY,
-                    bounds,
-                  }
-                : null,
+                : target.closest<HTMLElement>('.track-lane');
+            const coverage = id && lane ? trackData.get(id, fromMs, toMs)?.coverage : undefined;
+            if (!lane || !id || !coverage?.buckets.length || scale.duration <= 0) {
+              hoverPreview.current?.show(null);
+              return;
+            }
+            const track = lane.getBoundingClientRect();
+            const at = hoverMediaTime(
+              coverage.buckets,
+              targetAt(track, event.clientX),
+              scale.duration / Math.max(1, track.width),
             );
+            const recording =
+              at === null ? null : lane.querySelector('.recording-line')?.getBoundingClientRect();
+            if (
+              at === null ||
+              !recording ||
+              event.clientY < recording.top ||
+              event.clientY >= recording.bottom
+            ) {
+              hoverPreview.current?.show(null);
+              return;
+            }
+            const viewport = event.currentTarget.getBoundingClientRect();
+            hoverPreview.current?.show({
+              id,
+              at,
+              revision: coverage.revision,
+              x: event.clientX,
+              y: event.clientY,
+              bounds: {
+                left: Math.max(8, track.left, viewport.left),
+                right: Math.min(window.innerWidth - 8, track.right, viewport.right),
+                top: Math.max(0, recording.top, viewport.top),
+                bottom: Math.min(window.innerHeight, recording.bottom, viewport.bottom),
+              },
+            });
+            return;
           }
-          if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
           const previousMode = current.mode;
           const motion = current.move(event.clientX, event.clientY, Date.now());
           if (motion.kind === 'idle') return;
@@ -1037,6 +1077,7 @@ export function TrackBoard({
             toMs={toMs}
             scale={scale}
             count={count}
+            widthPx={rulerWidth}
             timelineStartMs={timelineStartMs}
             nowMs={nowMs}
             onCommit={commitRange}
@@ -1069,7 +1110,7 @@ export function TrackBoard({
                         : 'loading'
                 }
                 selected={subject.id === selectedId}
-                selecting={subject.id === selectingId}
+                playbackClock={visible && subject.id === selectedId ? playbackClock : undefined}
                 coverRevision={coverRevision}
                 presentationView={presentationView}
                 revealDelayMs={track?.delayMs ?? 0}

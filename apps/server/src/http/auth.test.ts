@@ -177,14 +177,70 @@ it('drops temporary setup authorization on restart and on logout', async () => {
   expect(next).not.toBe(lease);
 });
 
-it('rotates and expires administrator sessions while leaving other valid clients signed in', async () => {
+it('allows only the latest successful login and ignores late logout of its predecessor', async () => {
   const f = await configured(),
     second = await f.auth.login('012345');
+  expect(f.auth.authenticated(f.token)).toBe(false);
   await f.auth.logout(f.token);
   expect(f.auth.authenticated(f.token)).toBe(false);
   expect(f.auth.authenticated(second ?? undefined)).toBe(true);
   f.advance(7 * 86400000);
   expect(f.auth.authenticated(second ?? undefined)).toBe(false);
+});
+
+it('keeps the latest valid credential when upgrading a legacy multi-session store', async () => {
+  const f = await configured();
+  const original = JSON.parse(f.values.get('local-auth.sessions')!) as { digest: string }[];
+  const older = '1'.repeat(64);
+  f.values.set(
+    'local-auth.sessions',
+    JSON.stringify([
+      { ...original[0], digest: createHash('sha256').update(older).digest('hex') },
+      ...original,
+      { ...original[0], expiresAt: 1 },
+    ]),
+  );
+  const reopened = await f.open();
+  expect(reopened.authenticated(older)).toBe(false);
+  expect(reopened.authenticated(f.token)).toBe(true);
+  expect(JSON.parse(f.values.get('local-auth.sessions')!)).toHaveLength(1);
+});
+
+it('binds a document once, cancels its lifetime on takeover and preserves the binding on restart', async () => {
+  const f = await configured();
+  const first = '00000000-0000-4000-8000-000000000001';
+  const next = '00000000-0000-4000-8000-000000000002';
+  await f.auth.claim(f.token, first);
+  const lease = f.auth.owner(f.token, first)!;
+  expect(f.auth.owner(f.token)).toBeUndefined();
+  await f.auth.claim(f.token, first);
+  expect(f.auth.owner(f.token, first)).toBe(lease);
+  await f.auth.claim(f.token, next);
+  expect(lease.signal.aborted).toBe(true);
+  await expect(f.auth.claim(f.token, first)).rejects.toMatchObject({ code: 'session_replaced' });
+  await expect(f.auth.logout(f.token, first)).rejects.toMatchObject({ code: 'session_replaced' });
+  const reopened = await f.open();
+  expect(reopened.owner(f.token, first)).toBeUndefined();
+  expect(reopened.owner(f.token, next)?.id).toBe(f.auth.owner(f.token, next)?.id);
+});
+
+it('commits a replacement before revoking the winner, including racing and failed logins', async () => {
+  const f = await configured();
+  const [earlier, winner] = await Promise.all([f.auth.login('012345'), f.auth.login('012345')]);
+  expect(f.auth.authenticated(earlier!)).toBe(false);
+  const lease = f.auth.owner(winner!)!;
+  expect(await f.auth.login('999999')).toBeNull();
+  const save = f.archive.setSetting;
+  f.archive.setSetting = (key, value) =>
+    key === 'local-auth.sessions' ? Promise.reject(new Error('write failed')) : save(key, value);
+  await expect(f.auth.login('012345')).rejects.toThrow('write failed');
+  await expect(f.auth.claim(winner!, '00000000-0000-4000-8000-000000000003')).rejects.toThrow(
+    'write failed',
+  );
+  await expect(f.auth.logout(winner!)).rejects.toThrow('write failed');
+  expect(lease.signal.aborted).toBe(false);
+  expect(f.auth.owner(winner!)).toBe(lease);
+  expect((await f.open()).authenticated(winner!)).toBe(true);
 });
 
 it('parses setup and administrator cookies independently and applies equal cookie protections', async () => {

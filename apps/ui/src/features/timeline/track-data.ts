@@ -1,5 +1,6 @@
 import type { CoverageResponse, MediaTimeRange, StatusHistoryResponse } from '@st-vault/api-schema';
 import { statusBands, type StatusBand } from './status-bands';
+import { subtractRanges } from '../../shared/lib/time-ranges';
 
 interface TrackCoverage extends CoverageResponse {
   /** Present only for a browser-assembled window spanning more than one archive revision. */
@@ -25,9 +26,25 @@ export interface WorkbenchResponse {
 }
 /** Both timeline scales consume the same bounded read model. */
 export function trackData(row: WorkbenchResponse['rows'][number], overview = false): TrackData {
+  const pending = row.pendingRanges;
+  // A current footprint resolves both absence and presence for the recording rail.
+  // Its density still refreshes in the background without bringing back the sweep.
+  const observed =
+    pending?.length && row.coverage.visibleUnitRanges?.length
+      ? row.coverage.visibleUnitRanges.flatMap((proof) =>
+          subtractRanges(
+            [proof],
+            (row.coverage.revisionSpans ?? [row.coverage]).filter(
+              (p) => p.revision > proof.revision,
+            ),
+          ),
+        )
+      : [];
+  const visiblePending = pending && observed.length ? subtractRanges(pending, observed) : pending;
+  const refresh = row.refreshRanges ?? (observed.length ? pending : undefined);
   return {
-    ...(row.refreshRanges?.length ? { refreshRanges: row.refreshRanges } : {}),
-    ...(row.pendingRanges?.length ? { pendingRanges: row.pendingRanges } : {}),
+    ...(refresh?.length ? { refreshRanges: refresh } : {}),
+    ...(visiblePending?.length ? { pendingRanges: visiblePending } : {}),
     coverage: row.coverage,
     bands: statusBands(row.status.buckets, overview),
   };

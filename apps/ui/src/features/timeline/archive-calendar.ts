@@ -79,7 +79,7 @@ export class ArchiveCalendar {
     return this.slots.invert(slot, side);
   }
   visibleSpan(from: number, to: number): number {
-    return (this.slot(calendarSlot(to)) - this.slot(calendarSlot(from))) * (DAY_MS / 2);
+    return (this.slot(calendarSlot(to)) - this.slot(calendarSlot(from))) * DAY_MS;
   }
   shift(at: number, offset: number): number {
     return this.time.invert(this.time.project(at) + offset, offset < 0 ? 'earlier' : 'later');

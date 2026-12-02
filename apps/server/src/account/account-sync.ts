@@ -96,7 +96,7 @@ export interface AccountSyncOptions {
   clock: SyncClock;
   mediaBusy?: () => boolean;
   origin?: string;
-  onImported?: (subjectIds: string[]) => void | Promise<void>;
+
   archive: AccountActivationArchive &
     Pick<
       ArchivePort,
@@ -174,27 +174,7 @@ export async function createAccountSync(options: AccountSyncOptions): Promise<Ac
     for (const listener of listeners) listener(topic);
   };
   let lastProfileRefreshMs: number | null = null;
-  const warming = new Set<Promise<void>>();
   let stage: AccountSyncStatus['stage'];
-  const warmImages = (ids: string[]): void => {
-    if (!ids.length || !options.onImported || closed) return;
-    const work = Promise.resolve()
-      .then(() => {
-        if (!closed) return options.onImported!(ids);
-      })
-      .catch((error: unknown) => {
-        console.warn(
-          'Imported image warming failed',
-          error instanceof Error ? error.name : 'unknown',
-        );
-      })
-      .finally(() => {
-        warming.delete(work);
-        if (!warming.size) notify();
-      });
-    warming.add(work);
-    notify();
-  };
   const avatarHttp = createHttp({
     fetch: options.fetch,
     timeoutMs: 5000,
@@ -276,7 +256,7 @@ export async function createAccountSync(options: AccountSyncOptions): Promise<Ac
     origin: connection.active?.origin ?? defaultOrigin,
     ...state,
     ...(stage ? { stage } : {}),
-    ...(warming.size ? { warmingCovers: true } : {}),
+
     ...(pendingMissingCount ? { pendingMissingCount } : {}),
     ...(favoritesIndexCount === undefined ? {} : { favoritesIndexCount }),
     ...(pendingProfileCount ? { pendingProfileCount } : {}),
@@ -507,7 +487,7 @@ export async function createAccountSync(options: AccountSyncOptions): Promise<Ac
       attempt < lastProfileRefreshMs ||
       attempt - lastProfileRefreshMs >= profileRefreshIntervalMs;
     let nextRecoveryCursor = archivedRecoveryCursor;
-    let previousImages: Map<string, SubjectInput> | undefined;
+
     stage = options.provider.importAccount ? 'validating' : 'syncing';
     notify();
     state = { ...state, lastAttemptMs: attempt, error: null };
@@ -537,10 +517,7 @@ export async function createAccountSync(options: AccountSyncOptions): Promise<Ac
           async (username) => {
             validImport();
             if (changedOwner(username)) return [];
-            const known = await options.archive.followedAccountSubjects(true);
-            if ((!refreshProfiles || (!forceProfiles && warming.size > 0)) && options.onImported)
-              previousImages = new Map(known.map((row) => [row.id, row]));
-            return known;
+            return options.archive.followedAccountSubjects(true);
           },
           async (username, indexedIds) => {
             validImport();
@@ -698,20 +675,7 @@ export async function createAccountSync(options: AccountSyncOptions): Promise<Ac
         JSON.stringify({ event: 'account_sync_recovered', origin, previousError: priorError }),
       );
     runBackground(options.supervisor.reconcile(), 'account_reconcile_failed');
-    // The importer already read the stored source versions. Full profile passes also
-    // reconcile missing files, while a roster-only heartbeat only schedules changed images.
-    warmImages(
-      subjects
-        .filter((subject) => {
-          const old = previousImages?.get(subject.id);
-          return (
-            !old ||
-            (!!subject.previewSourceUrl && subject.previewSourceUrl !== old.previewSourceUrl) ||
-            (!!subject.avatarSourceUrl && subject.avatarSourceUrl !== old.avatarSourceUrl)
-          );
-        })
-        .map((subject) => subject.id),
-    );
+
     return imported;
   };
   function refresh(signal?: AbortSignal, forceProfiles = true): Promise<AccountSyncResult> {

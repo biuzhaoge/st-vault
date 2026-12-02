@@ -251,9 +251,11 @@ beforeEach(() => {
     vi.fn(() => Promise.resolve({ ok: true })),
   );
 });
-it('releases the lease with keepalive on pagehide so reload can reconnect without occupying two slots', () => {
+it('dispatches a keepalive live release in the pagehide turn before reload', async () => {
   setup();
   window.dispatchEvent(new Event('pagehide'));
+  // The same microtask also collects every tile when the departing page is a wall.
+  await Promise.resolve();
   expect(request).toHaveBeenCalledWith('/api/live/live', {
     method: 'DELETE',
     keepalive: true,

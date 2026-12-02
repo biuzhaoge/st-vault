@@ -46,6 +46,8 @@ export function createSyncState(options: Options) {
   const calendarDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: process.env.TZ ?? 'Asia/Shanghai',
   });
+  const affectsCalendar = (fromMs: number | null, today = calendarDate.format(Date.now())) =>
+    fromMs === null || calendarDate.format(fromMs) !== today;
   let onlineSubjects = new Set<string>();
   return {
     read: async (): Promise<SyncSnapshot> => {
@@ -101,9 +103,7 @@ export function createSyncState(options: Options) {
         }
       }
       const today = calendarDate.format(Date.now());
-      const calendarChanged = !!changes?.some(
-        (c) => c.fromMs === null || calendarDate.format(c.fromMs) !== today,
-      );
+      const calendarChanged = !!changes?.some((c) => affectsCalendar(c.fromMs, today));
       const snapshot = {
         subjects: JSON.stringify(
           subjects.map((subject) => [
@@ -152,6 +152,7 @@ export function createSyncState(options: Options) {
       );
       return snapshot;
     },
+    affectsCalendar,
     affectsDirectory(change: MediaChange): boolean {
       // Recording recency can reorder offline and archive rows.
       return change.kind === 'delete' || !onlineSubjects.has(change.segment.subjectId);

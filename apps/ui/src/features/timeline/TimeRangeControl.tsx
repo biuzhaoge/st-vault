@@ -43,7 +43,7 @@ export const TimeRangeControl = memo(function TimeRangeControl({
 }): JSX.Element {
   const first = dayStart(timelineStartMs),
     last = calendarEnd(nowMs);
-  const total = Math.max(0.5, calendar.visibleSpan(first, last) / DAY_MS);
+  const total = Math.max(1, calendar.visibleSpan(first, last) / DAY_MS);
   const root = useRef<HTMLDivElement>(null),
     rail = useRef<HTMLDivElement>(null);
   const move = useRef(onMove);
@@ -61,11 +61,10 @@ export const TimeRangeControl = memo(function TimeRangeControl({
   const shown = preview ?? { fromMs, toMs };
   const startDay = calendar.visibleSpan(first, shown.fromMs) / DAY_MS,
     visibleDays = calendar.visibleSpan(shown.fromMs, shown.toMs) / DAY_MS;
-  const spanLabel =
-    visibleDays < 1 ? `${visibleDays * 24}${tr('小时')}` : tr('{{v0}}天', { v0: visibleDays });
+  const spanLabel = tr('{{v0}}天', { v0: visibleDays });
   // The readable minimum thumb width must share the same available travel scale as dragging.
   const windowWidth = `min(100%, max(var(--view-window-min-width), ${(visibleDays / total) * 100}%))`;
-  const travelPosition = Math.max(0, Math.min(1, startDay / Math.max(0.5, total - visibleDays)));
+  const travelPosition = Math.max(0, Math.min(1, startDay / Math.max(1, total - visibleDays)));
   useEffect(() => {
     const node = root.current;
     if (!node) return;
@@ -100,7 +99,7 @@ export const TimeRangeControl = memo(function TimeRangeControl({
     const delta = ((event.clientX - current.x) * current.days) / current.width;
     const next =
       current.edge === 'move'
-        ? moveWindow(current.window, delta * 2, timelineStartMs, nowMs, undefined, calendar)
+        ? moveWindow(current.window, delta, timelineStartMs, nowMs, undefined, calendar)
         : resizeCalendarWindow(
             current.window,
             current.edge,
@@ -128,9 +127,9 @@ export const TimeRangeControl = memo(function TimeRangeControl({
         : event.key === 'ArrowRight'
           ? 1
           : event.key === 'Home'
-            ? -total * 2
+            ? -total
             : event.key === 'End'
-              ? total * 2
+              ? total
               : 0;
     if (!delta) return;
     event.preventDefault();
@@ -138,7 +137,7 @@ export const TimeRangeControl = memo(function TimeRangeControl({
     const next =
       edge === 'move'
         ? moveWindow(window, delta, timelineStartMs, nowMs, undefined, calendar)
-        : resizeCalendarWindow(window, edge, delta / 2, timelineStartMs, nowMs, calendar);
+        : resizeCalendarWindow(window, edge, delta, timelineStartMs, nowMs, calendar);
     if (next.fromMs !== fromMs || next.toMs !== toMs) onChange(next);
   };
   const dragProps = (edge: 'from' | 'to' | 'move') => ({
@@ -189,7 +188,7 @@ export const TimeRangeControl = memo(function TimeRangeControl({
         <div className="time-control-row" ref={root}>
           <button
             className="day-step"
-            aria-label={tr('前12小时')}
+            aria-label={tr('前一天')}
             disabled={calendar.visibleSpan(first, fromMs) <= 0}
             onClick={() => onMove(-1)}
           >
@@ -229,10 +228,10 @@ export const TimeRangeControl = memo(function TimeRangeControl({
                 const min =
                   edge === 'from'
                     ? Math.max(0, startDay + visibleDays - MAX_RANGE_MS / DAY_MS)
-                    : startDay + 0.5;
+                    : startDay + 1;
                 const max =
                   edge === 'from'
-                    ? startDay + visibleDays - 0.5
+                    ? startDay + visibleDays - 1
                     : Math.min(total, startDay + MAX_RANGE_MS / DAY_MS);
                 return (
                   <button
@@ -255,7 +254,7 @@ export const TimeRangeControl = memo(function TimeRangeControl({
           </div>
           <button
             className="day-step"
-            aria-label={tr('后12小时')}
+            aria-label={tr('后一天')}
             disabled={calendar.visibleSpan(toMs, last) <= 0}
             onClick={() => onMove(1)}
           >

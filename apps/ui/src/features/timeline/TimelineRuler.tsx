@@ -64,7 +64,6 @@ export const TimelineRuler = memo(function TimelineRuler({
             style={{ left: `${day.position * 100}%`, width: day.widthPx }}
           >
             <span className="ruler-date-label">{day.label}</span>
-            {day.halfLabel && <span className="ruler-half-label">{day.halfLabel}</span>}
           </time>
         ))}
         {divisions.map((tick) => (

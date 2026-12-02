@@ -34,7 +34,7 @@ function segment(id: string, start: number, end: number, patch: Partial<Segment>
     ...patch,
   };
 }
-function fixture(segments: Segment[]) {
+function fixture(segments: Segment[], subjectCount = 1) {
   const available = new Set(
     segments.flatMap((row) => [row.mediaObjectId, ...(row.initObjectId ? [row.initObjectId] : [])]),
   );
@@ -43,18 +43,19 @@ function fixture(segments: Segment[]) {
       return (await this.listSubjects()).find((row) => row.id === id) ?? null;
     },
 
-    listSubjects: async (): Promise<Subject[]> => [
-      {
-        id: 'stripchat:42',
-        providerId: 42,
+    listSubjects: async (): Promise<Subject[]> =>
+      Array.from({ length: subjectCount }, (_, i) => ({
+        id: 'stripchat:' + (42 + i),
+        providerId: 42 + i,
         handle: 'Synthetic',
         monitorEnabled: true,
         autoRecord: false,
         providerStatus: 'PUBLIC',
         observedAtMs: 1,
-      },
-    ],
-    subjectPreview: vi.fn<() => Promise<string | null>>().mockResolvedValue(confirmedCoverUrl),
+      })),
+    subjectPreview: vi.fn<(id: string) => Promise<string | null>>(async (id) =>
+      subjectCount === 1 ? confirmedCoverUrl : confirmedCoverUrl + '/' + id.slice(10),
+    ),
     locate: vi.fn(async (id: string, at: number, policy: string) => {
       expect(id).toBe('stripchat:42');
       return (
@@ -318,14 +319,14 @@ describe('bounded anonymous covers and recorded unit snapshots', () => {
     });
   });
   it('keeps two anonymous network workers, bounds the queue, and removes a cancelled cover waiter', async () => {
-    const f = fixture([]);
+    const f = fixture([], 25);
     let release: (() => void) | undefined,
       active = 0,
       maximum = 0;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const fetch = vi.fn(async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
       active++;
       maximum = Math.max(maximum, active);
       try {
@@ -337,19 +338,20 @@ describe('bounded anonymous covers and recorded unit snapshots', () => {
     });
     const previews = f.open({ fetch }),
       controller = new AbortController();
-    const requests = Array.from({ length: 23 }, () => previews.cover('stripchat:42'));
-    const cancelled = previews.cover('stripchat:42', controller.signal);
-    const rejected = expect(cancelled).rejects.toMatchObject({ code: 'preview_cancelled' });
+    const requests = Array.from({ length: 23 }, (_, i) => previews.cover('stripchat:' + (42 + i)));
+    const cancelled = previews.cover('stripchat:65', controller.signal);
     try {
-      await tick();
-      expect(maximum).toBe(2);
-      await expect(previews.cover('stripchat:42')).rejects.toMatchObject({ code: 'preview_busy' });
+      await vi.waitFor(() => expect(maximum).toBe(2));
+      await expect(previews.cover('stripchat:66')).rejects.toMatchObject({ code: 'preview_busy' });
       controller.abort();
-      await rejected;
+      await expect(cancelled).rejects.toMatchObject({ code: 'preview_cancelled' });
       release?.();
       await Promise.all(requests);
       expect(maximum).toBe(2);
-      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenCalledTimes(23);
+      expect(new Set(fetch.mock.calls.map(([url]) => addressOf(url)))).toEqual(
+        new Set(Array.from({ length: 23 }, (_, i) => confirmedCoverUrl + '/' + (42 + i))),
+      );
       expect([...(await previews.cover('stripchat:42'))]).toEqual([...image]);
     } finally {
       release?.();
@@ -357,7 +359,7 @@ describe('bounded anonymous covers and recorded unit snapshots', () => {
     }
   });
   it('admits configured cover workers without letting their queue block metadata reads', async () => {
-    const f = fixture([]);
+    const f = fixture([], 32);
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -382,7 +384,7 @@ describe('bounded anonymous covers and recorded unit snapshots', () => {
       readConcurrency: 16,
     });
     cleanups.push(previews);
-    const requests = Array.from({ length: 32 }, () => previews.cover('stripchat:42'));
+    const requests = Array.from({ length: 32 }, (_, i) => previews.cover('stripchat:' + (42 + i)));
     const completion = Promise.allSettled(requests);
     try {
       await expect(previews.snapshotPoint('stripchat:42', 0)).resolves.toBeNull();

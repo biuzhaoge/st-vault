@@ -1,27 +1,39 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { expect, it, vi } from 'vitest';
-import { SyncClock } from '../runtime/sync-clock.js';
-import { createProvider } from '../provider/index.js';
-import { createPreviews } from './index.js';
-import { accountAvatarSource } from '../provider/account-profile.js';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { Subject } from '@st-vault/api-schema';
 import { openArchive } from '../archive/index.js';
+import { accountAvatarSource } from '../provider/account-profile.js';
+import { createPreviews, type PreviewOptions } from './index.js';
 
-const image = Buffer.from([255, 216, 255, 217]);
-const addressOf = (input: string | URL | Request): string =>
-  typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-function fixture() {
-  let source = 'https://static-cdn.strpst.com/previews/fixture-first-thumb-big';
+const image = Buffer.from([255, 216, 255, 217]),
+  liveImage = Buffer.from([255, 216, 255, 224, 255, 217]);
+const id = 'stripchat:42',
+  defaultUrl = 'https://static-cdn.strpst.com/previews/42',
+  live = (stamp: number) => 'https://img.doppiocdn.org/snapshot/42/' + stamp;
+const address = (input: string | URL | Request) =>
+  input instanceof Request ? input.url : String(input);
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const close of cleanup.splice(0).reverse()) await close();
+  vi.restoreAllMocks();
+});
+async function fixture(overrides: Partial<PreviewOptions> = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-demanded-covers-'));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
   const settings = new Map<string, string>();
+  let now = 1000000,
+    source = defaultUrl;
+  const fetch = vi.fn<typeof globalThis.fetch>((url) =>
+    Promise.resolve(new Response(address(url).includes('/snapshot/') ? liveImage : image)),
+  );
   const archive = {
-    async getSubject(id: string) {
-      return (await this.listSubjects()).find((row) => row.id === id) ?? null;
-    },
-
-    listSubjects: () => Promise.resolve([{ id: 'stripchat:42', providerId: 42 } as Subject]),
-    subjectPreview: () => Promise.resolve(source),
+    listSubjects: vi.fn(() => Promise.resolve([])),
+    getSubject: vi.fn((key: string) =>
+      Promise.resolve({ id: key, providerId: Number(key.slice(10)) } as Subject),
+    ),
+    subjectPreview: vi.fn(() => Promise.resolve(source)),
     getSetting: (key: string) => Promise.resolve(settings.get(key) ?? null),
     setSetting: (key: string, value: string) => {
       settings.set(key, value);
@@ -32,745 +44,270 @@ function fixture() {
     media: vi.fn(),
     hasMedia: vi.fn(),
   };
-  const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response(image)));
-  return {
+  const options = {
     archive,
     fetch,
-    source: (value: string) => {
-      source = value;
+    cacheRoot: root,
+    mediaRoot: root,
+    now: () => now,
+    ...overrides,
+  };
+  const previews = createPreviews(options);
+  cleanup.push(() => previews.close());
+  const status = async () =>
+    (await previews.backgroundTasks!()).find((t) => t.id === 'cover-sync')!;
+  const settled = () => vi.waitFor(async () => expect((await status()).state).not.toBe('running'));
+  return {
+    previews,
+    archive,
+    fetch,
+    settings,
+    options,
+    status,
+    settled,
+    advance: (ms: number) => {
+      now += ms;
     },
+    source: (url: string) => {
+      source = url;
+    },
+    calls: () => fetch.mock.calls.map(([url]) => address(url)),
   };
 }
-it('accepts the actual offline preview host without accepting arbitrary origins', () => {
-  expect(
-    accountAvatarSource('https://static-cdn.strpst.com/previews/fixture-thumb-big'),
-  ).not.toBeNull();
+it('accepts the actual offline preview host without accepting lookalike origins', () => {
+  expect(accountAvatarSource(defaultUrl)).not.toBeNull();
   expect(accountAvatarSource('https://static-cdn.strpst.com.attacker.invalid/a')).toBeNull();
 });
-it('prefetches both roster images without a browser and keeps the default cover during live updates', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-roster-images-'));
-  const f = fixture();
-  const id = 'stripchat:42';
-  const avatar = 'https://static-cdn.strpst.com/avatars/first';
-  const nextAvatar = 'https://static-cdn.strpst.com/avatars/updated';
-  const original = 'https://static-cdn.strpst.com/previews/fixture-first-thumb-big';
-  const updated = 'https://static-cdn.strpst.com/previews/updated-thumb-big';
-  const live = 'https://img.doppiocdn.net/snapshot/42/123';
-  const liveImage = Buffer.from([255, 216, 255, 224, 255, 217]);
-  const downloads = () => f.fetch.mock.calls.map(([url]) => addressOf(url));
-  await f.archive.setSetting(`preview.avatar-source.${id}`, avatar);
-  f.fetch.mockImplementation((url) =>
-    Promise.resolve(new Response(addressOf(url) === live ? liveImage : image)),
+it('never lists subjects or schedules image downloads at startup, on observations or on a cached-only request', async () => {
+  const f = await fixture();
+  for (let i = 1; i <= 100; i++) f.previews.observeCover!('stripchat:' + i, live(i));
+  await expect(f.previews.cover(id, undefined, true)).rejects.toHaveProperty(
+    'code',
+    'preview_not_found',
   );
-  const previews = createPreviews({ ...f, cacheRoot: root, mediaRoot: root, decoder: vi.fn() });
-  try {
-    previews.observeCover?.(id, live);
-    await previews.warmSubjectImages!([id]);
-    await previews.warmCovers?.([id]);
-    expect(downloads()).toEqual(expect.arrayContaining([avatar, original, live]));
-    expect(await previews.avatar!(id)).toEqual(image);
-    expect([...(await previews.cover(id, undefined, true))]).toEqual([...liveImage]);
-    await previews.warmSubjectImages!([id]);
-    expect(downloads()).toHaveLength(3);
-    f.source(updated);
-    await f.archive.setSetting(`preview.avatar-source.${id}`, nextAvatar);
-    await previews.warmSubjectImages!([id]);
-    expect(downloads().slice(3).sort()).toEqual([nextAvatar, updated].sort());
-    previews.observeCover?.(id, null);
-    await previews.warmCovers?.([id]);
-    expect([...(await previews.cover(id, undefined, true))]).toEqual([...image]);
-    expect(downloads()).toHaveLength(5);
-  } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
-  }
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(f.archive.listSubjects).not.toHaveBeenCalled();
+  expect(f.archive.subjectPreview).not.toHaveBeenCalled();
+  expect(f.fetch).not.toHaveBeenCalled();
+  await f.previews.cover(id);
+  expect(f.calls()).toEqual([live(42)]);
 });
-it('recovers a failed static CDN through the image mirror and skips the cached version on the next sync', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-mirror-'));
-  const f = fixture();
-  f.fetch.mockImplementation((input) => {
-    const host = new URL(addressOf(input)).hostname;
-    return host === 'static-cdn.strpst.com'
+it('samples the latest observed version only on demand and restores the offline source', async () => {
+  const f = await fixture();
+  expect([...(await f.previews.cover(id))]).toEqual([...image]);
+  f.previews.observeCover!(id, live(1));
+  expect([...(await f.previews.cover(id))]).toEqual([...image]);
+  await f.settled();
+  for (const stamp of [2, 3, 4]) {
+    f.advance(5000);
+    f.previews.observeCover!(id, live(stamp));
+    await f.previews.cover(id);
+  }
+  expect(f.calls()).toEqual([defaultUrl, live(1)]);
+  f.advance(15000);
+  expect(f.calls()).toEqual([defaultUrl, live(1)]);
+  await Promise.all([f.previews.cover(id), f.previews.cover(id)]);
+  await f.settled();
+  expect(f.calls()).toEqual([defaultUrl, live(1), live(4)]);
+  expect([...(await f.previews.cover(id, undefined, true))]).toEqual([...liveImage]);
+  f.previews.observeCover!(id, null);
+  await f.previews.cover(id);
+  await f.settled();
+  expect([...(await f.previews.cover(id, undefined, true))]).toEqual([...image]);
+  expect(f.calls()).toHaveLength(3);
+});
+it('keeps the last good version on failure and retries a failed image only on renewed demand', async () => {
+  const f = await fixture();
+  await f.previews.cover(id);
+  f.previews.observeCover!(id, live(1));
+  f.fetch.mockResolvedValue(new Response(null, { status: 503 }));
+  await f.previews.cover(id);
+  await f.settled();
+  expect(await f.status()).toMatchObject({
+    failed: 1,
+    error: 'cover_refresh_partial',
+    consecutiveFailures: 1,
+    nextRunAtMs: null,
+  });
+  const count = f.calls().length;
+  f.advance(4999);
+  expect([...(await f.previews.cover(id))]).toEqual([...image]);
+  expect(f.calls()).toHaveLength(count);
+  f.advance(65000);
+  await f.previews.retryCovers!();
+  expect(f.calls()).toHaveLength(count);
+  f.fetch.mockImplementation(() => Promise.resolve(new Response(liveImage)));
+  await f.previews.cover(id);
+  await f.settled();
+  expect(f.calls()).toHaveLength(count + 1);
+  expect([...(await f.previews.cover(id, undefined, true))]).toEqual([...liveImage]);
+  expect(await f.status()).toMatchObject({ failed: 0, error: null });
+});
+it('uses a stored list cover when the first live snapshot fails, honoring its separate retry qualification', async () => {
+  const f = await fixture();
+  f.previews.observeCover!(id, live(1));
+  f.fetch.mockImplementation((url) =>
+    Promise.resolve(
+      address(url) === live(1) ? new Response(null, { status: 503 }) : new Response(image),
+    ),
+  );
+  expect([...(await f.previews.cover(id))]).toEqual([...image]);
+  expect(f.calls()).toEqual([live(1), defaultUrl]);
+  await f.previews.cover(id);
+  expect(f.calls()).toHaveLength(2);
+  f.advance(5000);
+  await f.previews.cover(id);
+  await f.settled();
+  expect(f.calls()).toHaveLength(3);
+  expect(await f.status()).toMatchObject({ failed: 1, consecutiveFailures: 2 });
+});
+it('uses a mirror on transport failure and leaves an unchanged source untouched', async () => {
+  const f = await fixture();
+  f.fetch.mockImplementation((url) =>
+    new URL(address(url)).hostname === 'static-cdn.strpst.com'
       ? Promise.reject(Error('connection reset'))
-      : Promise.resolve(new Response(image));
-  });
-  const previews = createPreviews({ ...f, cacheRoot: root, decoder: vi.fn() });
-  try {
-    await previews.warmCovers?.(['stripchat:42']);
-    expect([...(await previews.cover('stripchat:42', undefined, true))]).toEqual([...image]);
-    expect(
-      (await previews.backgroundTasks?.())?.find((row) => row.id === 'cover-sync'),
-    ).toMatchObject({
-      state: 'idle',
-      failed: 0,
-      error: null,
-    });
-    await previews.warmCovers?.(['stripchat:42']);
-    f.source('https://static-cdn.strpst.com/previews/fixture-second-thumb-big');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(f.fetch.mock.calls.map(([input]) => new URL(addressOf(input)).hostname)).toEqual([
-      'static-cdn.strpst.com',
-      'static-proxy.strpst.com',
-      'static-proxy.strpst.com',
-    ]);
-  } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
-  }
+      : Promise.resolve(new Response(image)),
+  );
+  await f.previews.cover(id);
+  expect(f.calls().map((url) => new URL(url).hostname)).toEqual([
+    'static-cdn.strpst.com',
+    'static-proxy.strpst.com',
+  ]);
+  f.advance(16000);
+  await f.previews.cover(id);
+  await f.settled();
+  expect(f.calls()).toHaveLength(2);
+  f.source(defaultUrl + '-new');
+  f.advance(16000);
+  await f.previews.cover(id);
+  await f.settled();
+  expect(f.calls().at(-1)).toContain('42-new');
 });
-
-it('samples the latest live status cover on the shared heartbeat even after observations stop', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-live-cover-sample-'));
-  let now = 1_000_000,
-    stamp = 101;
-  const clock = new SyncClock({ intervalMs: () => 60_000, now: () => now });
-  const f = fixture();
-  const previews = createPreviews({ ...f, clock, now: () => now, cacheRoot: root });
-  const provider = createProvider({
-    origin: 'https://site.invalid',
-    fetch: () =>
-      Promise.resolve(
-        Response.json({
-          models: [
-            { id: 42, isLive: !!stamp, status: stamp ? 'public' : 'off', snapshotTimestamp: stamp },
-          ],
-        }),
-      ),
-    onCoverObserved: (id, source) => previews.observeCover!(id, source),
-  });
-  const version = () => f.archive.getSetting('preview.cover-source.42');
-  const live = (revision: number) => `https://img.doppiocdn.org/snapshot/42/${revision}`;
-  const downloads = () =>
-    f.fetch.mock.calls
-      .map(([input]) => addressOf(input))
-      .filter((url) => url.includes('/snapshot/'));
-  try {
-    await previews.warmCovers!(['stripchat:42']);
-    await provider.status(42);
-    await vi.waitFor(async () => expect(await version()).toBe(live(101)));
-    for (stamp of [102, 103, 104]) {
-      now += 5000;
-      await provider.status(42);
-      await clock.runNow('cover-retry');
-    }
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(downloads()).toEqual([live(101)]);
-    now += 15_000;
-    await clock.runNow('cover-retry');
-    await vi.waitFor(async () => expect(await version()).toBe(live(104)));
-    expect(downloads()).toEqual([live(101), live(104)]);
-    stamp = 105;
-    await provider.status(42);
-    await previews.warmCovers!(['stripchat:42']);
-    expect(await version()).toBe(live(105));
-    stamp = 106;
-    await provider.status(42);
-    stamp = 0;
-    await provider.status(42);
-    await vi.waitFor(async () => expect(await version()).toContain('fixture-first-thumb-big'));
-    stamp = 107;
-    await provider.status(42);
-    await vi.waitFor(async () => expect(await version()).toBe(live(107)));
-    expect(downloads()).toEqual([101, 104, 105, 107].map(live));
-  } finally {
-    await previews.close();
-    await clock.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-it('warms all covers, skips unchanged source versions across restarts and replaces changed sources', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-version-'));
-  const f = fixture();
-  let previews = createPreviews({ ...f, cacheRoot: root, decoder: vi.fn() });
-  try {
-    await previews.warmCovers?.(['stripchat:42']);
-    expect([...(await previews.cover('stripchat:42', undefined, true))]).toEqual([...image]);
-    const downloads = () => f.fetch.mock.calls.length;
-    expect(downloads()).toBe(1);
-    await previews.close();
-    previews = createPreviews({ ...f, cacheRoot: root, decoder: vi.fn() });
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(downloads()).toBe(1);
-    f.source('https://static-cdn.strpst.com/previews/fixture-second-thumb-big');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(downloads()).toBe(2);
-  } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-it('uses status observations to download only new live snapshot versions, preserving the last image on failure', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-status-'));
-  let now = 0;
-  const f = fixture(),
-    previews = createPreviews({ ...f, now: () => now, cacheRoot: root, decoder: vi.fn() });
-  try {
-    await previews.warmCovers?.(['stripchat:42']);
-    f.fetch.mockClear();
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.net/snapshot/42/123');
-    await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(1), { timeout: 3000 });
-    await previews.warmCovers?.(['stripchat:42']);
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.net/snapshot/42/123');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(f.fetch).toHaveBeenCalledTimes(1);
-    f.fetch.mockImplementation(() => Promise.resolve(new Response('broken', { status: 503 })));
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.net/snapshot/42/124');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect([...(await previews.cover('stripchat:42', undefined, true))]).toEqual([...image]);
-    const calls = f.fetch.mock.calls.length;
-    const tasks = await previews.backgroundTasks!();
-    expect(tasks.find((task) => task.id === 'cover-sync')).toMatchObject({
-      state: 'retrying',
-      failed: 1,
-      error: 'cover_refresh_partial',
-      nextRunAtMs: 5000,
-    });
-    await previews.backgroundTasks!();
-    expect(f.fetch.mock.calls.length).toBe(calls);
-    expect(JSON.stringify(tasks)).not.toContain('https:');
-    f.fetch.mockImplementation(() => Promise.resolve(new Response(image)));
-    f.fetch.mockClear();
-    now += 5000;
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.net/snapshot/42/124');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(f.fetch).toHaveBeenCalledTimes(1);
-    expect(
-      (await previews.backgroundTasks!()).find((task) => task.id === 'cover-sync'),
-    ).toMatchObject({ state: 'idle', failed: 0, error: null, lastSuccessAtMs: 5000 });
-  } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('keeps a missing cover quiet across foreground and heartbeat requests until a source arrives', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-missing-'));
-  const f = fixture();
+it('keeps a missing source quiet until a real source is observed', async () => {
+  const f = await fixture();
   f.source('');
-  let now = 0;
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-  const previews = createPreviews({ ...f, now: () => now, cacheRoot: root, decoder: vi.fn() });
-  try {
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(f.fetch).not.toHaveBeenCalled();
-    await expect(previews.cover('stripchat:42')).rejects.toMatchObject({
-      code: 'preview_not_found',
-    });
-    expect(f.fetch).not.toHaveBeenCalled();
-    for (let i = 0; i < 4; i++) {
-      await previews.warmCovers?.(['stripchat:42']);
-      await expect(previews.cover('stripchat:42')).rejects.toMatchObject({
-        code: 'preview_not_found',
-      });
-    }
-    expect(f.fetch).not.toHaveBeenCalled();
-    expect(warning).not.toHaveBeenCalled();
-    expect(
-      (await previews.backgroundTasks!()).find((task) => task.id === 'cover-sync'),
-    ).toMatchObject({
-      failed: 0,
-      error: null,
-    });
-    now = 5000;
-    await expect(previews.cover('stripchat:42')).rejects.toMatchObject({
-      code: 'preview_not_found',
-    });
-    expect(f.fetch).not.toHaveBeenCalled();
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.org/snapshot/42/new');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect([...(await previews.cover('stripchat:42', undefined, true))]).toEqual([...image]);
-  } finally {
-    await previews.close();
-    warning.mockRestore();
-    await rm(root, { recursive: true, force: true });
+  for (const key of [id, 'stripchat:43']) {
+    f.previews.observeCover!(key, null);
+    await expect(f.previews.cover(key)).rejects.toHaveProperty('code', 'preview_not_found');
   }
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect(warning).not.toHaveBeenCalled();
+  expect(await f.status()).toMatchObject({ failed: 0, error: null });
+  f.previews.observeCover!(id, live(1));
+  await f.previews.cover(id);
+  expect(f.calls()).toEqual([live(1)]);
 });
-
-it('retries an image transport failure on the clock without a second browser read', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-scheduled-retry-'));
-  const f = fixture();
-  let now = 0;
-  const subscriptions = new Map<string, () => void>();
-  const clock = {
-    subscribe: (name: string, callback: () => void) => {
-      subscriptions.set(name, callback);
-      return () => subscriptions.delete(name);
-    },
-  } as unknown as SyncClock;
-  f.fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
-  const previews = createPreviews({
-    ...f,
-    now: () => now,
-    clock,
-    cacheRoot: root,
-    decoder: vi.fn(),
-  });
+it('serves a persisted cover after restarting without replacing it unattended', async () => {
+  const f = await fixture();
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-library-'));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const archive = await openArchive({ root });
+  cleanup.push(() => archive.close());
+  await archive.upsertSubjects([
+    { id, providerId: 42, handle: 'fixture', previewSourceUrl: defaultUrl },
+  ]);
+  const options = { ...f.options, archive };
+  const original = createPreviews(options);
   try {
-    await previews.warmCovers?.(['stripchat:42']);
-    expect((await previews.backgroundTasks!())[0].error).toBe('cover_refresh_partial');
-    const calls = f.fetch.mock.calls.length;
-    now = 4999;
-    subscriptions.get('cover-retry')!();
-    expect(f.fetch).toHaveBeenCalledTimes(calls);
-    now = 5000;
-    subscriptions.get('cover-retry')!();
-    await vi.waitFor(async () => expect((await previews.backgroundTasks!())[0].error).toBeNull());
-    expect(f.fetch).toHaveBeenCalledTimes(calls + 1);
-    expect([...(await previews.cover('stripchat:42', undefined, true))]).toEqual([...image]);
+    original.observeCover!(id, live(1));
+    await original.cover(id);
   } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
+    await original.close();
   }
+  const reopened = createPreviews(options);
+  cleanup.push(() => reopened.close());
+  expect([...(await reopened.cover(id, undefined, true))]).toEqual([...liveImage]);
+  expect(await archive.getSetting('preview.cover-source.42')).toBe(live(1));
+  expect(f.calls()).toEqual([live(1)]);
 });
-
-it.each([false, true])(
-  'retries an observed image unless an offline observation supersedes it (%s)',
-  async (offline) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-observed-'));
-    const f = fixture(),
-      id = 'stripchat:42';
-    f.source('');
-    let attempts = 0;
-    f.fetch.mockImplementation((url) => {
-      expect(addressOf(url)).toBe('https://img.doppiocdn.org/snapshot/42/123');
-      attempts++;
-      return Promise.resolve(
-        attempts < 3 ? new Response(null, { status: 503 }) : new Response(image),
-      );
-    });
-    const previews = createPreviews({ ...f, cacheRoot: root, decoder: vi.fn() });
-    try {
-      previews.observeCover!(id, 'https://img.doppiocdn.org/snapshot/42/123');
-      await previews.warmCovers!([id]);
-      expect((await previews.backgroundTasks!())[0]).toMatchObject({
-        failed: 1,
-        consecutiveFailures: 1,
-      });
-      if (offline) {
-        previews.observeCover!(id, null);
-        await previews.warmCovers!([id]);
-        await previews.retryCovers!();
-        expect(attempts).toBe(1);
-        await expect(previews.cover(id, undefined, true)).rejects.toMatchObject({
-          code: 'preview_not_found',
-        });
-      } else {
-        await previews.retryCovers!();
-        expect(attempts).toBe(2);
-        expect((await previews.backgroundTasks!())[0]).toMatchObject({
-          failed: 1,
-          consecutiveFailures: 2,
-        });
-        await previews.retryCovers!();
-        expect(attempts).toBe(3);
-        expect(await previews.cover(id, undefined, true)).toEqual(new Uint8Array(image));
-      }
-      expect((await previews.backgroundTasks!())[0]).toMatchObject({
-        failed: 0,
-        consecutiveFailures: 0,
-      });
-    } finally {
-      await previews.close();
-      await rm(root, { recursive: true, force: true });
-    }
-  },
-);
-
-it('retries every failed cover from one manual request, even across several download batches', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-retry-all-'));
-  const f = fixture();
-  const subjects = [42, 43, 44, 45, 46].map(
-    (providerId) => ({ id: `stripchat:${providerId}`, providerId }) as Subject,
-  );
-  const archive = {
-    ...f.archive,
-    listSubjects: () => Promise.resolve(subjects),
-    subjectPreview: (id: string) =>
-      Promise.resolve(`https://static-cdn.strpst.com/previews/${id.split(':')[1]}`),
-  };
-  const previews = createPreviews({
-    archive,
-    fetch: f.fetch,
-    cacheRoot: root,
-    now: () => 0,
-    networkConcurrency: 2,
-    decoder: vi.fn(),
-  });
-  try {
-    f.fetch.mockImplementation(() => Promise.resolve(new Response(null, { status: 503 })));
-    await previews.warmCovers!(subjects.map(({ id }) => id));
-    expect((await previews.backgroundTasks!())[0]).toMatchObject({
-      failed: subjects.length,
-      error: 'cover_refresh_partial',
-    });
-    f.fetch.mockClear();
-    f.fetch.mockImplementation(() => Promise.resolve(new Response(image)));
-    await previews.retryCovers!();
-    expect(f.fetch).toHaveBeenCalledTimes(subjects.length);
-    expect((await previews.backgroundTasks!())[0]).toMatchObject({
-      failed: 0,
-      error: null,
-    });
-  } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('waits for an observed or stored cover source for active and archived rows', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-known-source-'));
-  const f = fixture();
-  f.source('');
-  const subjects = [
-    { id: 'stripchat:42', providerId: 42, archived: false },
-    { id: 'stripchat:43', providerId: 43, archived: true },
-  ] as Subject[];
-  const archive = { ...f.archive, listSubjects: () => Promise.resolve(subjects) };
-  const previews = createPreviews({ archive, fetch: f.fetch, cacheRoot: root, decoder: vi.fn() });
-  try {
-    await previews.warmCovers!(subjects.map(({ id }) => id));
-    await expect(previews.cover('stripchat:43')).rejects.toMatchObject({
-      code: 'preview_not_found',
-    });
-    expect(f.fetch).not.toHaveBeenCalled();
-    expect((await previews.backgroundTasks!())[0]).toMatchObject({ failed: 0, error: null });
-    await expect(previews.cover('stripchat:42')).rejects.toMatchObject({
-      code: 'preview_not_found',
-    });
-    expect(f.fetch).not.toHaveBeenCalled();
-    expect((await previews.backgroundTasks!())[0]).toMatchObject({ failed: 0, error: null });
-    const source = 'https://img.doppiocdn.org/snapshot/42/123';
-    previews.observeCover!('stripchat:42', source);
-    await previews.warmCovers!(['stripchat:42']);
-    expect(f.fetch.mock.calls.map(([url]) => addressOf(url))).toEqual([source]);
-    expect([...(await previews.cover('stripchat:42', undefined, true))]).toEqual([...image]);
-  } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('treats repeated null heartbeat sources as normal until a new source appears', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-null-'));
-  const f = fixture();
-  f.source('');
-  let now = 0;
-  const lookup = vi.spyOn(f.archive, 'subjectPreview');
-  const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-  const previews = createPreviews({ ...f, now: () => now, cacheRoot: root, decoder: vi.fn() });
-  try {
-    previews.observeCover?.('stripchat:42', null);
-    await previews.warmCovers?.(['stripchat:42']);
-    for (let i = 0; i < 10; i++) {
-      previews.observeCover?.('stripchat:42', null);
-      await previews.warmCovers?.(['stripchat:42']);
-    }
-    expect(f.fetch).not.toHaveBeenCalled();
-    expect((await previews.backgroundTasks!())[0].error).toBeNull();
-    now = 5000;
-    await previews.warmCovers?.(['stripchat:42']);
-    now = 14999;
-    await previews.warmCovers?.(['stripchat:42']);
-    now = 15000;
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(warning).not.toHaveBeenCalled();
-    expect(f.fetch).not.toHaveBeenCalled();
-    expect(lookup).toHaveBeenCalled();
-    f.source('https://static-cdn.strpst.com/previews/new');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(f.fetch).toHaveBeenCalledTimes(1);
-  } finally {
-    await previews.close();
-    warning.mockRestore();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('does not cool down or diagnose caller-cancelled cover requests', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-cancel-'));
-  const f = fixture();
-  const controller = new AbortController();
-  const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-  f.fetch.mockImplementation(() => new Promise(() => undefined));
-  const previews = createPreviews({
-    ...f,
-    archive: {
-      ...f.archive,
-      listSubjects: () => Promise.resolve([]),
-      getSubject: () => Promise.resolve({ id: 'stripchat:42', providerId: 42 } as Subject),
-      getSetting: undefined,
-      setSetting: undefined,
-    },
-    cacheRoot: root,
-    decoder: vi.fn(),
-  });
-  try {
-    const request = previews
-      .cover('stripchat:42', controller.signal)
-      .catch((error: unknown) => error);
-    await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(1));
-    controller.abort();
-    expect(await request).toMatchObject({ code: 'preview_cancelled' });
-    f.fetch.mockImplementation(() => Promise.resolve(new Response(image)));
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(f.fetch).toHaveBeenCalledTimes(2);
-    expect(warning).not.toHaveBeenCalled();
-  } finally {
-    controller.abort();
-    await previews.close();
-    warning.mockRestore();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('keeps a failed primary source cooling down even when the first list fallback succeeds', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-fallback-retry-'));
-  const f = fixture();
-  let now = 0;
-  f.fetch.mockImplementation((url) =>
-    Promise.resolve(
-      addressOf(url).includes('/snapshot/')
-        ? new Response('not ready', { status: 503 })
-        : new Response(image),
-    ),
-  );
-  const previews = createPreviews({ ...f, now: () => now, cacheRoot: root, decoder: vi.fn() });
-  try {
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.org/snapshot/42/bad');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(f.fetch).toHaveBeenCalledTimes(2);
-    for (let i = 0; i < 3; i++) {
-      previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.org/snapshot/42/bad');
-      await previews.warmCovers?.(['stripchat:42']);
-    }
-    expect(f.fetch).toHaveBeenCalledTimes(2);
-    now = 5000;
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(f.fetch).toHaveBeenCalledTimes(3);
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.org/snapshot/42/new');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(f.fetch).toHaveBeenCalledTimes(4);
-  } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('counts a failed live image and its fallback as one failed cover refresh', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-fallback-failure-'));
-  const f = fixture();
-  f.fetch.mockImplementation(() => Promise.resolve(new Response(null, { status: 503 })));
-  const previews = createPreviews({ ...f, cacheRoot: root, decoder: vi.fn() });
-  try {
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.org/snapshot/42/bad');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(f.fetch).toHaveBeenCalledTimes(2);
-    expect((await previews.backgroundTasks!())[0]).toMatchObject({
-      failed: 1,
-      consecutiveFailures: 1,
-    });
-  } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('diagnoses subject lookup failures outside the source download boundary without duplicating source failures', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-rpc-'));
-  const f = fixture();
-  vi.spyOn(f.archive, 'getSubject').mockRejectedValue(
-    Object.assign(new Error('metadata unavailable'), { code: 'METADATA_READ_BUSY' }),
-  );
-  const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-  const previews = createPreviews({ ...f, cacheRoot: root, decoder: vi.fn() });
-  try {
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(warning).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(warning.mock.calls[0][0] as string)).toMatchObject({
-      event: 'cover_background_failed',
-      code: 'METADATA_READ_BUSY',
-    });
-    await expect(previews.cover('stripchat:42')).rejects.toMatchObject({
-      code: 'preview_failed',
-      cause: { code: 'METADATA_READ_BUSY' },
-    });
-    expect(f.fetch).not.toHaveBeenCalled();
-  } finally {
-    await previews.close();
-    warning.mockRestore();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('persists versions through the real archive settings contract and serves offline covers after reopening', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-archive-'));
-  const archive = await openArchive({ root: path.join(root, 'archive') });
-  const fetch = vi.fn(() => Promise.resolve(new Response(image)));
-  let previews;
-  try {
-    await archive.upsertSubjects([
-      {
-        id: 'stripchat:42',
-        providerId: 42,
-        handle: 'Synthetic',
-        previewSourceUrl: 'https://static-cdn.strpst.com/previews/fixture-thumb-big',
-      },
-    ]);
-    const options = { archive, fetch, cacheRoot: path.join(root, 'cache'), decoder: vi.fn() };
-    previews = createPreviews(options);
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(await archive.getSetting('preview.cover-source.42')).toBe(
-      'https://static-cdn.strpst.com/previews/fixture-thumb-big',
-    );
-    await previews.close();
-    previews = createPreviews(options);
-    await previews.warmCovers?.(['stripchat:42']);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect([...(await previews.cover('stripchat:42', undefined, true))]).toEqual([...image]);
-  } finally {
-    await previews?.close();
-    await archive.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('primes the first cover from the real list preview when the live CDN has no valid image yet', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-first-'));
-  const f = fixture();
-  f.fetch.mockImplementation((url) =>
-    Promise.resolve(
-      addressOf(url).includes('/snapshot/')
-        ? new Response('not ready', { status: 503 })
-        : new Response(image),
-    ),
-  );
-  const previews = createPreviews({ ...f, cacheRoot: root, decoder: vi.fn() });
-  try {
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.org/snapshot/42/123');
-    await previews.warmCovers?.(['stripchat:42']);
-    expect([...(await previews.cover('stripchat:42', undefined, true))]).toEqual([...image]);
-    expect(f.fetch.mock.calls.map(([url]) => addressOf(url))).toContain(
-      'https://static-cdn.strpst.com/previews/fixture-first-thumb-big',
-    );
-  } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('keeps an already scheduled background timer alive while an explicit synchronization awaits it', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-wait-'));
-  const timeout = vi.spyOn(globalThis, 'setTimeout');
-  const previews = createPreviews({ ...fixture(), cacheRoot: root, decoder: vi.fn() });
-  try {
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.org/snapshot/42/123');
-    const timer = timeout.mock.results[0].value as ReturnType<typeof setTimeout>;
-    expect(timer.hasRef()).toBe(false);
-    const done = previews.warmCovers?.(['stripchat:42']);
-    expect(timer.hasRef()).toBe(true);
-    await done;
-  } finally {
-    await previews.close();
-    timeout.mockRestore();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('does not let repeated live revisions overtake subjects still awaiting their first cached image', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-fair-'));
-  const f = fixture();
-  const ids = [42, 43, 44, 45];
-  const archive = {
-    ...f.archive,
-    listSubjects: () =>
-      Promise.resolve(ids.map((id) => ({ id: `stripchat:${id}`, providerId: id }) as Subject)),
-    subjectPreview: (id: string) =>
-      Promise.resolve(`https://static-cdn.strpst.com/previews/${id.slice(10)}`),
-  };
+it('limits concurrent demanded downloads to one while recording is busy', async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const calls: string[] = [];
-  const fetch = vi.fn(async (input: string | URL | Request) => {
-    const url = addressOf(input);
-    calls.push(url);
-    if (/\/previews\/(42|43)$/.test(url)) await gate;
+  const f = await fixture({ networkConcurrency: 4, mediaBusy: () => true });
+  let active = 0,
+    peak = 0;
+  f.fetch.mockImplementation(async () => {
+    active++;
+    peak = Math.max(peak, active);
+    await gate;
+    active--;
     return new Response(image);
   });
-  const previews = createPreviews({ archive, fetch, cacheRoot: root, decoder: vi.fn() });
-  const done = previews.warmCovers?.(ids.map((id) => `stripchat:${id}`));
+  const all = Promise.all([42, 43, 44].map((n) => f.previews.cover('stripchat:' + n)));
   try {
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.org/snapshot/42/123');
-    previews.observeCover?.('stripchat:43', 'https://img.doppiocdn.org/snapshot/43/123');
-    release();
-    await done;
-    expect(calls.slice(0, 4)).toEqual(
-      ids.map((id) => `https://static-cdn.strpst.com/previews/${id}`),
-    );
+    await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(1));
   } finally {
     release();
-    await done;
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
+    await all;
   }
+  expect(peak).toBe(1);
 });
-
-it('keeps queued covers available while admitting one background download under media pressure', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-pressure-'));
-  const f = fixture();
-  let busy = true,
-    release!: () => void;
+it('keeps an in-flight cover for the second tab when the first tab leaves', async () => {
+  const f = await fixture(),
+    controller = new AbortController();
+  let finish!: () => void;
   const gate = new Promise<void>((resolve) => {
-    release = resolve;
+    finish = resolve;
   });
-  const rows = [42, 43].map(
-    (providerId) => ({ id: `stripchat:${providerId}`, providerId }) as Subject,
-  );
-  const fetch = vi.fn(async () => {
+  f.fetch.mockImplementation(async () => {
     await gate;
     return new Response(image);
   });
-  const previews = createPreviews({
-    archive: { ...f.archive, listSubjects: () => Promise.resolve(rows) },
-    fetch,
-    cacheRoot: root,
-    mediaBusy: () => busy,
-    networkConcurrency: 4,
-  });
-  const warming = previews.warmCovers!(rows.map((row) => row.id));
+  const first = f.previews.cover(id, controller.signal),
+    second = f.previews.cover(id);
   try {
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1), { timeout: 3500 });
-    busy = false;
-    release();
-    await warming;
-    for (const row of rows)
-      expect(await previews.cover(row.id, undefined, true)).toEqual(new Uint8Array(image));
+    await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(first).rejects.toHaveProperty('code', 'preview_cancelled');
   } finally {
-    release();
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
+    finish();
   }
+  expect([...(await second)]).toEqual([...image]);
+  expect(f.fetch).toHaveBeenCalledTimes(1);
+});
+it('does not start a cover refresh after the reader leaves during metadata lookup', async () => {
+  const f = await fixture({ mediaRoot: undefined, cacheRoot: undefined });
+  const controller = new AbortController();
+  let release!: (subject: Subject) => void;
+  f.archive.getSubject.mockImplementationOnce(
+    () =>
+      new Promise<Subject>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const request = f.previews.cover(id, controller.signal);
+  await vi.waitFor(() => expect(f.archive.getSubject).toHaveBeenCalledOnce());
+  controller.abort();
+  await expect(request).rejects.toHaveProperty('code', 'preview_cancelled');
+  release({ id, providerId: 42 } as Subject);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(f.archive.getSubject).toHaveBeenCalledOnce();
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect([...(await f.previews.cover(id))]).toEqual([...image]);
 });
 
-it('does not overwrite a cached live cover with the unchanged list image during startup', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-cover-restart-'));
-  const f = fixture();
-  let previews = createPreviews({ ...f, cacheRoot: root, decoder: vi.fn() });
-  try {
-    previews.observeCover?.('stripchat:42', 'https://img.doppiocdn.org/snapshot/42/123');
-    await previews.warmCovers?.(['stripchat:42']);
-    await previews.close();
-    f.fetch.mockClear();
-    previews = createPreviews({ ...f, cacheRoot: root, decoder: vi.fn() });
-    await previews.warmCovers?.();
-    expect(f.fetch).not.toHaveBeenCalled();
-    await expect(f.archive.getSetting('preview.cover-source.42')).resolves.toBe(
-      'https://img.doppiocdn.org/snapshot/42/123',
-    );
-  } finally {
-    await previews.close();
-    await rm(root, { recursive: true, force: true });
-  }
+it('does not cool down or diagnose a cancelled foreground request', async () => {
+  const f = await fixture(),
+    controller = new AbortController();
+  f.fetch.mockImplementationOnce(
+    (_url, init) =>
+      new Promise((_resolve, reject) =>
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('aborted', 'AbortError')),
+          { once: true },
+        ),
+      ),
+  );
+  const first = f.previews.cover(id, controller.signal);
+  await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(1));
+  controller.abort();
+  await expect(first).rejects.toHaveProperty('code', 'preview_cancelled');
+  await f.settled();
+  await f.previews.cover(id);
+  expect(f.fetch).toHaveBeenCalledTimes(2);
+  expect(await f.status()).toMatchObject({ failed: 0 });
 });

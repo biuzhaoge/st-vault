@@ -88,6 +88,7 @@ export function buildDirectoryOverview(
       revision: summary.revision,
       unlocatedCount: subject.unlocatedCount,
       buckets: [],
+      ...(subject.visibleUnitRanges && { visibleUnitRanges: subject.visibleUnitRanges }),
     };
     const status = {
       subjectId,

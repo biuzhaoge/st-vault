@@ -18,7 +18,6 @@ export function isMonitorOpenConnectionFailure(cause: unknown): boolean {
   if (cause instanceof ApiError)
     return (
       (cause.status >= 500 || cause.status === 429 || cause.status === 408) &&
-      cause.message !== 'live_busy' &&
       !['keys', 'status-unknown', 'private', 'offline'].includes(cause.reason ?? '')
     );
   return cause instanceof TypeError || (cause instanceof Error && cause.name === 'TimeoutError');
@@ -52,7 +51,7 @@ export function startMonitorStream(
   })();
   return (keepalive = false) => {
     leaving ||= keepalive;
-    // The opening request knows its reservation ID and releases it on abort.
+    // The opening request knows its session ID and releases it on abort.
     // A late successful response is still owned and closed by this consumer.
     controller.abort();
     if (!stopped) {

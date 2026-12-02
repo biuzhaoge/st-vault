@@ -2,6 +2,7 @@ import { openTestDatabase, planNodes } from './postgres.test-support.js';
 import { startTestPostgres } from '../database/postgres.test-support.js';
 import type { TestPostgresServer } from '../database/postgres.test-support.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { initializeCatalogSchema } from '../database/catalog-schema.js';
 import { DeletionStore, pendingDeletionSql } from './deletion-store.js';
 
 let postgres: TestPostgresServer;
@@ -15,21 +16,16 @@ afterAll(async () => {
 it('checks confirmed jobs and residual footage for only the requested subject in one query', async () => {
   const db = await openTestDatabase();
   try {
+    await initializeCatalogSchema(db, 0);
     await db.exec(`
-      CREATE TABLE subjects(id TEXT PRIMARY KEY);
-      CREATE TABLE segments(id TEXT PRIMARY KEY,deleted BIGINT NOT NULL);
-      CREATE TABLE recording_units(id TEXT PRIMARY KEY,subject TEXT REFERENCES subjects(id),deleted BIGINT NOT NULL);
-      CREATE TABLE unit_segments(segment TEXT PRIMARY KEY REFERENCES segments(id),unit TEXT REFERENCES recording_units(id));
-      INSERT INTO subjects SELECT 'stripchat:'||id FROM generate_series(1,7) AS ids(id);
-      INSERT INTO recording_units VALUES
-        ('visible','stripchat:1',0),('removed','stripchat:1',1),('residual','stripchat:6',1);
-      INSERT INTO segments VALUES ('visible',0),('removed',1),('residual',0);
+      INSERT INTO subjects(id,provider_id,handle) SELECT 'stripchat:'||id,id,'test'||id FROM generate_series(1,7) AS ids(id);
+      INSERT INTO recording_units(id,subject,start,"end",sample,last_start,created_revision,deleted)
+        SELECT id,subject,0,100,0,0,0,deleted FROM (VALUES
+          ('visible','stripchat:1',0),('removed','stripchat:1',1),('residual','stripchat:6',1)) r(id,subject,deleted);
+      INSERT INTO segments(id,subject,epoch,sequence,media,start,"end",json,deleted)
+        SELECT id,subject,'e',id,'m',0,100,'{}',CASE WHEN id='removed' THEN 1 ELSE 0 END FROM recording_units;
       INSERT INTO unit_segments VALUES ('visible','visible'),('removed','removed'),('residual','residual');
-      ALTER TABLE segments ADD COLUMN start BIGINT DEFAULT 0, ADD COLUMN "end" BIGINT DEFAULT 100;
-      ALTER TABLE recording_units ADD COLUMN start BIGINT DEFAULT 0, ADD COLUMN "end" BIGINT DEFAULT 100;
     `);
-    const store = new DeletionStore(db, () => Promise.resolve(0));
-    await store.initialize();
     await db.exec(`
       INSERT INTO media_deletions(id,subject,state,total,created,updated) VALUES
         ('planned','stripchat:1','planned',0,0,0),('completed','stripchat:1','completed',0,0,0),
@@ -54,8 +50,18 @@ it('checks confirmed jobs and residual footage for only the requested subject in
     );
     await expectPending('stripchat:3', false);
     await expectPending('stripchat:2', true);
+    await db.exec(`INSERT INTO deletion_intents(job,subject,payload,cutoff,personal,phase,from_ms,to_ms)
+      VALUES('preparing','stripchat:2','{"kind":"range","mode":"unliked"}',7,0,'units',200,300);`);
+    await expectPending('stripchat:2', false);
+    await db.exec(`INSERT INTO recording_units(id,subject,start,"end",sample,last_start,created_revision)
+      VALUES('later','stripchat:2',50,250,50,50,8);`);
+    await expectPending('stripchat:2', false);
+    await db.exec(`INSERT INTO recording_units(id,subject,start,"end",sample,last_start,created_revision)
+      VALUES('crossing','stripchat:2',75,250,75,75,7);`);
+    await expectPending('stripchat:2', true);
     await db.exec(
-      "INSERT INTO recording_units(id,subject,deleted) VALUES('edge','stripchat:3',0); INSERT INTO deletion_units VALUES('queued','edge')",
+      `INSERT INTO recording_units(id,subject,start,"end",sample,last_start,created_revision)
+        VALUES('edge','stripchat:3',0,100,0,0,0); INSERT INTO deletion_units VALUES('queued','edge')`,
     );
     await expectPending('stripchat:3', true);
     await db.exec('UPDATE segments SET start=100,"end"=200 WHERE id=\'residual\'');

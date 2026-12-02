@@ -8,12 +8,14 @@ ST-Vault is a personal, single-administrator application. Limit access to the lo
 
 - Initial setup sets and confirms a six-digit PIN before entering the workbench. Connecting a site account is an optional later action. A restricted setup authorization cannot read account data, media or administrative APIs.
 - PINs use a random salt and scrypt. Verification has persistent failure counts and source rate limits. Six digits are still unsuitable for public exposure; prevent another user from claiming initial setup. Existing password installations verify the old password before migration.
-- Administrator sessions use HttpOnly, SameSite=Strict cookies with a default seven-day lifetime. Logout revokes the current client's session. The local PIN and site account are independent.
+- The server keeps one administrator session with an HttpOnly, SameSite=Strict cookie and a default seven-day lifetime. Protected requests must also identify the active tab. A successful PIN login on another device or a new tab in an unlocked browser closes the old tab’s live streams, replay and event connection. The displaced tab can take over again by entering the PIN. The local PIN and site account are independent.
 - Site login, one-time codes and human verification happen in the user's own browser. Only exported cookies are pasted; ST-Vault does not accept site passwords or replace verification.
 - Cookies are used only for account information and the following list. Status, HLS and media requests are anonymous and grant no private/paid-content access.
 - Saved cookies and manual keys use purpose-separated AES-256-GCM encryption, with the master key under data/private. Routine status APIs do not return saved values. An explicit administrator disconnect returns the former cookies once in a non-cacheable response for reconnecting. Cookie drafts are stored unencrypted in localStorage for this browser and ST-Vault origin, surviving reloads and local administrator logout until manually cleared or the site changes. Use a trusted browser profile. Clearing browser data also removes drafts. Disconnecting deletes credentials, archives broadcasters and stops recording while retaining media.
 
 The app serves HTTP by default, with Compose publishing port 10002 on all host interfaces. HTTP sends PINs, cookies, keys, and sessions in plaintext. Use a firewall to restrict access. If you terminate TLS at your own reverse proxy, preserve the browser-facing Host and support SSE. Same-origin browser authentication over HTTPS sets `Secure` on session cookies.
+
+Upgrading from a multi-session version keeps the most recent administrator login that is still valid. Other devices need to enter the PIN again. The connected account, recording policies and media library carry forward.
 
 Signing out locks the current tab. If the connection drops, the page checks the session with the server. When the session is still active or the server is unreachable, use **Retry sign-out**. Refreshing the same tab also checks the session. The PIN form returns once revocation is confirmed.
 

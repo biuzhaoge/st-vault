@@ -20,7 +20,7 @@ try {
   await page.locator('.range-selection[aria-hidden="false"]').waitFor();
   await page.waitForTimeout(600);
   for (let i = 0; i < 2; i++) {
-    await page.getByRole('button', { name: '前12小时', exact: true }).click();
+    await page.getByRole('button', { name: '前一天', exact: true }).click();
     await page.waitForTimeout(500);
   }
   await page.evaluate(() => {
@@ -52,16 +52,16 @@ try {
     };
     requestAnimationFrame(sample);
   });
-  await page.getByRole('button', { name: '后12小时', exact: true }).click();
+  await page.getByRole('button', { name: '后一天', exact: true }).click();
   await page.waitForTimeout(70);
-  await page.getByRole('button', { name: '后12小时', exact: true }).click();
+  await page.getByRole('button', { name: '后一天', exact: true }).click();
   await page.waitForTimeout(850);
-  await page.getByRole('button', { name: '前12小时', exact: true }).click();
+  await page.getByRole('button', { name: '前一天', exact: true }).click();
   await page.waitForTimeout(70);
   await page.getByRole('slider', { name: '视窗起点', exact: true }).press('ArrowLeft');
   await page.waitForTimeout(120);
   await page.getByRole('slider', { name: '视窗起点', exact: true }).press('ArrowRight');
-  await page.getByRole('button', { name: '后12小时', exact: true }).click();
+  await page.getByRole('button', { name: '后一天', exact: true }).click();
   await page.waitForTimeout(650);
   const frames = await page.evaluate(() => {
     window.__selectionSampling = false;

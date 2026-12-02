@@ -10,6 +10,18 @@ const noop = (): void => undefined;
 const render = (session: SessionInfo): string =>
   renderToStaticMarkup(<AuthGate session={session} onDone={noop} />);
 
+it('offers PIN re-entry and distinguishes a confirmed takeover from an expired login', () => {
+  const session = { authenticated: false, setupRequired: false };
+  for (const ended of ['replaced', 'expired'] as const) {
+    const html = renderToStaticMarkup(<AuthGate session={session} ended={ended} onDone={noop} />);
+    expect(html).toContain('此标签页已下线');
+    expect(html).toContain(
+      ended === 'replaced' ? '工作台已在其他标签页或设备打开' : '登录会话已失效',
+    );
+    expect(html).toContain('name="pin"');
+  }
+});
+
 it('explains origin validation failures instead of a generic retry', () => {
   expect(messageFor(new ApiError('origin_rejected', 403))).toContain('访问来源校验失败');
 });

@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { foregroundSignal } from './foreground.js';
 import { z } from 'zod';
 import { MAX_SNAPSHOT_PAGE_SIZE } from '@st-vault/api-schema';
 import type { PreviewsPort } from '../ports.js';
@@ -31,7 +32,7 @@ export function registerPreviews(
     request.raw.once('aborted', cancel);
     reply.raw.once('close', close);
     try {
-      return await work(controller.signal);
+      return await work(foregroundSignal(request, controller.signal));
     } finally {
       request.raw.removeListener('aborted', cancel);
       reply.raw.removeListener('close', close);

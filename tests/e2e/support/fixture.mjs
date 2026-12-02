@@ -143,7 +143,8 @@ export async function startFixture(options = {}) {
       { syncAccount: true },
     );
     await archive.upsertSubjects(following, { syncAccount: true });
-    const reference = options.archiveBeforeMidnight ? midnight : started;
+    // Leave room for a real pointer drag inside the right edge of a full-day viewport.
+    const reference = options.archiveBeforeMidnight ? midnight - 10 * 60000 : started;
     const archiveStart = Math.floor(reference / 60000) * 60000 - 180000,
       liveStart = Math.floor(started / 2000) * 2000 - 60000;
     for (let index = 0; index < 60; index++) {
@@ -217,12 +218,12 @@ export async function startFixture(options = {}) {
         const rows = await archive.listSubjects();
         for (const row of rows.filter((row) => ids.includes(row.id))) {
           captureStates[row.id] = row.autoRecord ? 'RESOLVING' : 'IDLE';
-          for (const listener of captureListeners) listener();
+          for (const listener of captureListeners) listener(row.id, captureStates[row.id]);
           if (row.autoRecord) {
             const timer = setTimeout(() => {
               captureTimers.delete(timer);
               captureStates[row.id] = 'CAPTURING';
-              for (const listener of captureListeners) listener();
+              for (const listener of captureListeners) listener(row.id, captureStates[row.id]);
             }, 600);
             captureTimers.add(timer);
           }

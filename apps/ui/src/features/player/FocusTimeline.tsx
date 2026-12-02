@@ -1,4 +1,4 @@
-import { tr } from '../../shared/lib/i18n';
+import { i18n, tr } from '../../shared/lib/i18n';
 import {
   memo,
   useEffect,
@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { useLayoutMotion } from '../../design/use-layout-motion';
 import type { ViewWindow } from '../timeline/range-control';
 import { useDisplayClock } from '../../shared/lib/sync';
+import { getTimeZone } from '../../shared/lib/time';
 import { useFocusTrackData } from '../timeline/use-track-data';
 import { TimelineBands } from '../timeline/TimelineBands';
 import { aggregateWindow } from '../timeline/range-control';
@@ -81,6 +82,20 @@ export function FocusTimeline({
   const queryScope = aggregateWindow(queryWindow, 5000, timelineStartMs);
   const data = useFocusTrackData(subjectId, requestedWindow, queryScope, buckets);
   const cursor = subjectId === null ? null : (preview ?? atMs);
+  const value = Math.max(window.fromMs, Math.min(window.toMs, cursor ?? window.fromMs));
+  const second = Math.floor(value / 1000) * 1000;
+  const timeZone = getTimeZone();
+  const formatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(i18n.language, {
+        dateStyle: 'medium',
+        timeStyle: 'medium',
+        hourCycle: 'h23',
+        timeZone,
+      }),
+    [i18n.language, timeZone],
+  );
+  const spokenTime = useMemo(() => formatter.format(second), [formatter, second]);
   const projection = `${subjectId}:${window.fromMs}:${window.toMs}:${scale.duration}:${cursor !== null}`;
   useLayoutMotion(root, subjectId ?? '', projection, '.focus-playhead', cursor);
   const targetAt = (element: HTMLElement, clientX: number): number => {
@@ -108,7 +123,8 @@ export function FocusTimeline({
         aria-label={tr('区间播放位置')}
         aria-valuemin={window.fromMs}
         aria-valuemax={window.toMs}
-        aria-valuenow={Math.max(window.fromMs, Math.min(window.toMs, atMs ?? window.fromMs))}
+        aria-valuenow={value}
+        aria-valuetext={spokenTime}
         onPointerDown={(event) => {
           if (!canSeek || event.button !== 0) return;
           event.preventDefault();

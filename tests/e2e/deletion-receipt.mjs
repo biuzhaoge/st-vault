@@ -1,3 +1,4 @@
+import { activeRequest } from './support/active-client.mjs';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { startFixture } from './support/fixture.mjs';
@@ -142,7 +143,7 @@ try {
   deliver = false;
   assert.equal((await confirm()).status(), 404);
   await cards.first().waitFor();
-  const late = await page.request.post(lastSubmission.url, {
+  const late = await activeRequest(page, 'POST', lastSubmission.url, {
     headers: { origin: base },
     data: lastSubmission.data,
   });

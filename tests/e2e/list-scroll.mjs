@@ -96,20 +96,9 @@ try {
     return route.fulfill({ response, json: packet });
   });
   const origin = 'http://127.0.0.1:10085';
-  const session = await page.request.post(`${origin}/api/login`, {
-    headers: { origin },
-    data: { pin: '012345' },
-  });
-  assert.equal(session.status(), 200);
-  const identity = await (await page.request.get(`${origin}/api/session`)).json();
-  await page.addInitScript(
-    ({ key, durationMs }) => {
-      if (!localStorage.getItem(key))
-        localStorage.setItem(key, JSON.stringify({ filter: 'ONLINE', durationMs }));
-    },
-    { key: `st-vault:${identity.instanceId}:${identity.userId}:view`, durationMs: days * 86400000 },
-  );
   await page.goto(origin);
+  await page.getByLabel('6 位 PIN', { exact: true }).fill('012345');
+  if (days === 7) await page.getByRole('slider', { name: '视窗起点', exact: true }).press('Home');
   await page.locator('.track-row svg.track-clip path').first().waitFor();
   assert.equal(
     await page
@@ -435,7 +424,7 @@ try {
   await page.waitForFunction(
     () => document.querySelector('.track-table-scroll').dataset.scrolling === 'false',
   );
-  assert.ok(coverPreloads.length > 0, 'Offscreen covers should use the local cache');
+  assert.equal(coverPreloads.length, 0, 'Offscreen rows consume no HTTP cover reads');
   const visibleIds = await viewportIds();
   assert.ok(await scroller.locator('.track-lane[aria-busy="true"]').count());
   const waitingLane = scroller.locator('.track-lane[data-track-state="loading"]').first();

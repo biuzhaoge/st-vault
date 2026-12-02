@@ -1,6 +1,6 @@
 {
   "name": "st-vault",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "description": "Personal public-live recorder and timeline browser for NAS deployments",
   "workspaces": [
@@ -19,6 +19,9 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "npm run format:check && npm run lint && npm run check:repository && npm run typecheck && npm test && npm run build",
+    "check:docs": "node scripts/check-repository.mjs --docs",
+    "check:pr": "npm run check && npm run test:browser -- --smoke",
+    "check:full": "npm run check && npm run test:browser",
     "release:up": "docker compose up -d --pull always",
     "repair:workspaces": "node scripts/repair-workspaces.mjs --repair",
     "test:browser": "node scripts/run-browser-tests.mjs",

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { request } from '../../shared/lib/api';
 import { messageFor } from '../../shared/lib/errors';
 import { tr } from '../../shared/lib/i18n';
+import { syncReadFailure, useSyncRefresh } from '../../shared/lib/sync';
 import { PanelBadge, PanelFeedback, PanelField, PanelIdentity } from '../../shared/ui/PanelContent';
 import { Icon } from '../../design/Icon';
 
@@ -28,31 +29,28 @@ export function KeyTools({
     [readError, setReadError] = useState(''),
     [writeError, setWriteError] = useState('');
   const operation = useRef<AbortController | null>(null);
-  const [refresh, setRefresh] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function load(): Promise<void> {
+  const revision = useRef(0);
+  useSyncRefresh(
+    ['keys'],
+    async (signal) => {
+      if (operation.current) return;
+      const version = revision.current;
       try {
-        const data = await request<CurrentKey>('/api/keys/current', {
-          signal: controller.signal,
-        });
-        if (!controller.signal.aborted && !operation.current) {
+        const data = await request<CurrentKey>('/api/keys/current', { signal });
+        if (!signal.aborted && version === revision.current) {
           setCurrent(data);
           setReadError('');
         }
       } catch (error) {
-        if (!controller.signal.aborted && !operation.current) setReadError(messageFor(error));
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void load(), 5000);
+        if (!signal.aborted && version === revision.current) setReadError(messageFor(error));
+        return syncReadFailure(error, signal);
       }
-    }
-    void load();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [refresh]);
+      return undefined;
+    },
+    true,
+    '',
+    { onClock: true, clockIntervalMs: 5000 },
+  );
   useEffect(
     () => () => {
       operation.current?.abort();
@@ -63,6 +61,7 @@ export function KeyTools({
   async function update(action: { name: string; value: string }): Promise<void> {
     if (operation.current) return;
     const controller = new AbortController();
+    revision.current++;
     operation.current = controller;
     setBusy(true);
     onBusyChange(true);
@@ -86,7 +85,6 @@ export function KeyTools({
       if (!controller.signal.aborted) {
         setBusy(false);
         onBusyChange(false);
-        setRefresh((value) => value + 1);
       }
     }
   }
@@ -143,8 +141,8 @@ export function KeyTools({
             disabled={busy}
           />
         </PanelField>
-        <button className="primary" disabled={busy || !input.trim()}>
-          {tr(current?.key ? '更换密钥' : '添加密钥')}
+        <button className="primary" aria-busy={busy} disabled={busy || !input.trim()}>
+          {tr(busy ? '保存中…' : current?.key ? '更换密钥' : '添加密钥')}
         </button>
       </form>
       {(writeError || readError) && (

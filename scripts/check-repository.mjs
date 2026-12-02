@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { releaseNotes } from './dockerhub-release.mjs';
 
 const ignored = new Set(['node_modules', 'build', 'dist', '.git', '.local', 'data', 'media']);
 function filesUnder(root, directory) {
@@ -123,13 +124,13 @@ export function checkSourceBoundaries(root, files) {
 export function checkRepository(root, docsOnly = false) {
   const markdown = [
     ...readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && /^README(?:\.[\w-]+)?\.md$/.test(entry.name))
+      .filter((entry) => entry.isFile() && /^(?:AGENTS|README(?:\.[\w-]+)?)\.md$/.test(entry.name))
       .map((entry) => entry.name),
-    ...['docs', 'deploy', 'tests', 'scripts', 'apps', 'packages']
+    ...['.github', 'docs', 'deploy', 'tests', 'scripts', 'apps', 'packages']
       .flatMap((directory) => filesUnder(root, directory))
       .filter((file) => file.endsWith('.md')),
   ];
-  return [
+  const failures = [
     ...(docsOnly
       ? []
       : checkSourceBoundaries(
@@ -138,6 +139,14 @@ export function checkRepository(root, docsOnly = false) {
         )),
     ...markdown.flatMap((file) => checkMarkdown(root, file)),
   ];
+  try {
+    const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+    const changelog = readFileSync(path.join(root, 'docs/CHANGELOG.md'), 'utf8');
+    releaseNotes(changelog.replaceAll('\r\n', '\n'), version);
+  } catch (error) {
+    failures.push(`Release notes: ${error.message}`);
+  }
+  return failures;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

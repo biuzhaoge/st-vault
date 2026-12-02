@@ -2,7 +2,13 @@ import type { MediaTimeRange, SessionInfo } from '@st-vault/api-schema';
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_SUBJECT_FILTERS, type SubjectFilter } from '../features/directory/subjects';
 import { dayStart } from '../shared/lib/time';
-import { syncReadFailure, useDisplayClock, useSyncClock, useSyncRefresh } from '../shared/lib/sync';
+import {
+  getPageTimeMs,
+  syncReadFailure,
+  useDisplayClock,
+  useSyncClock,
+  useSyncRefresh,
+} from '../shared/lib/sync';
 import { request } from '../shared/lib/api';
 import { ArchiveCalendar, fullCalendar } from '../features/timeline/archive-calendar';
 import {
@@ -19,14 +25,14 @@ import {
   type ViewWindow,
 } from '../features/timeline/range-control';
 import {
-  clearPreferences,
   preferenceKey,
   readPreferences,
   writePreferences,
 } from '../features/timeline/view-preferences';
 
-/** Owns the visible calendar window and the per-user browser storage that restores it. */
-export function useWorkbenchView(session: SessionInfo | null) {
+/** Restores the calendar and playback within the current workbench tab. */
+export function useWorkbenchView(session: SessionInfo | null, visible: boolean) {
+  const active = session?.authenticated === true && visible;
   const [directoryFilters, setDirectoryFilters] = useState(DEFAULT_SUBJECT_FILTERS);
   const [view, setView] = useState<ViewWindow>(() => calendarWindow(Date.now(), DEFAULT_RANGE_MS));
   const [preferencesReady, setPreferencesReady] = useState<string | null>(null);
@@ -69,7 +75,7 @@ export function useWorkbenchView(session: SessionInfo | null) {
       }
       return undefined;
     },
-    session?.authenticated === true,
+    active,
     `${storageKey}:${dayStart(nowMs)}`,
   );
   const [restorePosition, setRestorePosition] = useState<ListPosition | null>(null);
@@ -139,8 +145,14 @@ export function useWorkbenchView(session: SessionInfo | null) {
     return () => window.clearTimeout(timer);
   }, [storageKey, preferencesReady, directoryFilters, requestedSpan, storedViewTo, loadedCalendar]);
 
-  useDisplayClock((at) => setNowMs(at), session?.authenticated === true);
-  useSyncClock((at) => setDataNowMs(at), session?.authenticated === true);
+  useDisplayClock(setNowMs, active);
+  useSyncClock(setDataNowMs, active);
+  useEffect(() => {
+    if (!active) return;
+    const at = getPageTimeMs();
+    setNowMs(at);
+    setDataNowMs(at);
+  }, [active]);
   useEffect(() => {
     // Restoration installs span and position together. Do not normalize that
     // window using the default span from the render that started restoration.
@@ -199,13 +211,6 @@ export function useWorkbenchView(session: SessionInfo | null) {
   function includeDirectoryFilter(filter: SubjectFilter): void {
     setDirectoryFilters((current) => (current.includes(filter) ? current : [...current, filter]));
   }
-  function clear(): void {
-    clearPreferences(storageKey);
-    if (storageKey) writeWorkspace(storageKey, null);
-    workspaceRestored.current = false;
-    setPreferencesReady(null);
-    setDays(null);
-  }
   function rememberPlayback(playback: WorkspaceState['playback']): void {
     if (workspaceRestored.current) workspaceState.current.playback = playback;
   }
@@ -230,7 +235,6 @@ export function useWorkbenchView(session: SessionInfo | null) {
     takeSavedPlayback,
     rememberPlayback,
     rememberCursor,
-    clear,
     rememberList: (position: ListPosition) => {
       workspaceState.current.list = position;
     },

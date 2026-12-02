@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom';
 import type { SnapshotItem } from '@st-vault/api-schema';
 import { request, ApiError } from '../../shared/lib/api';
 import { snapshotImages, ImagePendingError } from '../../shared/lib/image-loader';
+import { usePageVisible } from '../../shared/lib/page-visibility';
 import { tr } from '../../shared/lib/i18n';
 import {
   previewPosition,
@@ -33,11 +34,13 @@ export interface TimelineHoverHandle {
 /** One preview per board: pointer movement never rerenders virtualized rows. */
 export const TimelineHoverPreview = forwardRef<TimelineHoverHandle>(
   function TimelineHoverPreview(_, ref) {
+    const visible = usePageVisible();
     const [sample, setSample] = useState<{ id: string; at: number; revision: number } | null>(null);
     const [image, setImage] = useState<string | null>(null);
     const root = useRef<HTMLDivElement>(null),
       point = useRef<HoverPoint | null>(null),
       resolved = useRef<ResolvedPreviewUnit | null>(null),
+      trailing = useRef<number>(),
       identity = useRef(''),
       ownedSource = useRef(''),
       ownedImage = useRef('');
@@ -50,6 +53,7 @@ export const TimelineHoverPreview = forwardRef<TimelineHoverHandle>(
     };
     useEffect(
       () => () => {
+        window.clearTimeout(trailing.current);
         if (ownedImage.current) URL.revokeObjectURL(ownedImage.current);
       },
       [],
@@ -67,6 +71,7 @@ export const TimelineHoverPreview = forwardRef<TimelineHoverHandle>(
     };
     useImperativeHandle(ref, () => ({
       show(value) {
+        if (!visible || (value && !previewPosition(value.x, value.y, value.bounds))) value = null;
         point.current = value;
         if (value && samePreviewUnit(resolved.current, value)) {
           place();
@@ -74,21 +79,34 @@ export const TimelineHoverPreview = forwardRef<TimelineHoverHandle>(
         }
         const key = value ? `${value.id}:${value.revision}:${Math.round(value.at)}` : '';
         if (key !== identity.current) {
-          if (!value || !identity.current.startsWith(`${value.id}:${value.revision}:`)) {
-            clearImage();
-          }
+          window.clearTimeout(trailing.current);
+          const next = value && {
+            id: value.id,
+            revision: value.revision,
+            at: Math.round(value.at),
+          };
+          const moving = value && identity.current.startsWith(`${value.id}:${value.revision}:`);
+          if (!moving) clearImage();
           resolved.current = null;
           identity.current = key;
-          setSample(
-            value ? { id: value.id, revision: value.revision, at: Math.round(value.at) } : null,
-          );
+          // Show a stationary pointer immediately. During a sweep, request only its resting point.
+          if (moving) trailing.current = window.setTimeout(() => setSample(next), 80);
+          else setSample(next);
         }
         place();
       },
     }));
+    useEffect(() => {
+      if (visible) return;
+      window.clearTimeout(trailing.current);
+      point.current = null;
+      identity.current = '';
+      setSample(null);
+      clearImage();
+    }, [visible]);
     useLayoutEffect(place);
     useEffect(() => {
-      if (!sample) return;
+      if (!visible || !sample) return;
       const sampleKey = `${sample.id}:${sample.revision}:${sample.at}`;
       const controller = new AbortController();
       let url = '',
@@ -151,7 +169,7 @@ export const TimelineHoverPreview = forwardRef<TimelineHoverHandle>(
         window.clearTimeout(retry);
         if (url) URL.revokeObjectURL(url);
       };
-    }, [sample]);
+    }, [sample, visible]);
     if (!sample) return null;
     return createPortal(
       <div

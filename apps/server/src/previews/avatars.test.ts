@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createSubjectAvatars } from './avatars.js';
 import type { Subject } from '@st-vault/api-schema';
-import { SyncClock } from '../runtime/sync-clock.js';
+
 const urlOf = (url: string | URL | Request) =>
   typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
 it.each([
@@ -39,7 +39,7 @@ it.each([
       mediaBusy: () => busy,
       fetch,
       archive: {
-        listSubjects: () => Promise.resolve(rows),
+        getSubject: (id) => Promise.resolve(rows.find((row) => row.id === id) ?? null),
         getSetting: (key) => Promise.resolve(settings.get(key) ?? null),
         setSetting: (key, value) => {
           settings.set(key, value);
@@ -48,7 +48,7 @@ it.each([
       },
     });
     try {
-      for (const row of rows) await service.read(row.id);
+      await Promise.all(rows.map((row) => service.read(row.id)));
       await service.refresh();
       expect(fetch).toHaveBeenCalledTimes(17);
       expect(maximum).toBe(slots);
@@ -59,7 +59,7 @@ it.each([
     }
   },
 );
-it('retries a failed portrait on the next heartbeat without another browser image read', async () => {
+it('only retries a failed portrait on renewed demand or explicit retry', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'stv-avatar-recovery-'));
   const image = Buffer.from([255, 216, 255, 217]);
   const fetch = vi
@@ -74,7 +74,7 @@ it('retries a failed portrait on the next heartbeat without another browser imag
     root,
     fetch,
     archive: {
-      listSubjects: () => Promise.resolve([{ id: 'stripchat:42', providerId: 42 } as Subject]),
+      getSubject: () => Promise.resolve({ id: 'stripchat:42', providerId: 42 } as Subject),
       getSetting: (key) => Promise.resolve(settings.get(key) ?? null),
       setSetting: (key, value) => {
         settings.set(key, value);
@@ -84,7 +84,6 @@ it('retries a failed portrait on the next heartbeat without another browser imag
   });
   try {
     await service.read('stripchat:42');
-    await service.refresh();
     expect(service.status()).toMatchObject({
       state: 'retrying',
       failed: 1,
@@ -109,41 +108,6 @@ it('retries a failed portrait on the next heartbeat without another browser imag
     await rm(root, { recursive: true, force: true });
   }
 });
-it('retains imported portraits across a temporary roster read failure', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-avatar-roster-retry-'));
-  const rows = [42, 43].map(
-    (providerId) => ({ id: `stripchat:${providerId}`, providerId }) as Subject,
-  );
-  const listSubjects = vi
-    .fn<() => Promise<Subject[]>>()
-    .mockRejectedValueOnce(Error('temporary archive read failure'))
-    .mockResolvedValue(rows);
-  const image = Buffer.from([255, 216, 255, 217]);
-  const fetch = vi.fn(() => Promise.resolve(new Response(image)));
-  const service = createSubjectAvatars({
-    root,
-    fetch,
-    archive: {
-      listSubjects,
-      getSetting: () => Promise.resolve('https://static-cdn.strpst.com/avatars/first'),
-      setSetting: () => Promise.resolve(),
-    },
-  });
-  try {
-    await expect(service.warm(rows.map((row) => row.id))).rejects.toThrow(
-      'temporary archive read failure',
-    );
-    expect(service.status()).toMatchObject({ state: 'retrying', pending: 2 });
-    await service.refresh();
-    expect(listSubjects).toHaveBeenCalledTimes(2);
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(service.status()).toMatchObject({ state: 'idle', pending: 0, failed: 0 });
-    for (const row of rows) expect(await service.read(row.id)).toEqual(image);
-  } finally {
-    await service.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
 it('waits for a stored portrait source before downloading an avatar', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'stv-avatar-sites-'));
   const image = Buffer.from([255, 216, 255, 217]);
@@ -158,7 +122,7 @@ it('waits for a stored portrait source before downloading an avatar', async () =
     root,
     fetch,
     archive: {
-      listSubjects: () => Promise.resolve([{ id, providerId: 42 } as Subject]),
+      getSubject: () => Promise.resolve({ id, providerId: 42 } as Subject),
       getSetting: (key) => Promise.resolve(settings.get(key) ?? null),
       setSetting: (key, value) => {
         settings.set(key, value);
@@ -172,7 +136,7 @@ it('waits for a stored portrait source before downloading an avatar', async () =
     expect(await service.read(id)).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
     settings.set(`preview.avatar-source.${id}`, source);
-    await service.warm([id]);
+    await service.read(id);
     expect(await service.read(id)).toEqual(image);
     expect(fetch).toHaveBeenCalledOnce();
   } finally {
@@ -180,48 +144,6 @@ it('waits for a stored portrait source before downloading an avatar', async () =
     await rm(root, { recursive: true, force: true });
   }
 });
-it('registers on the shared heartbeat and never starts upstream work from an image read', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stv-avatar-clock-'));
-  const clock = new SyncClock({ intervalMs: () => 300000 });
-  const subscribe = vi.spyOn(clock, 'subscribe');
-  const settings = new Map([
-    ['preview.avatar-source.stripchat:42', 'https://static-cdn.strpst.com/avatars/first'],
-  ]);
-  const fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
-    expect(new Headers(init?.headers).has('cookie')).toBe(false);
-    expect(new Headers(init?.headers).has('authorization')).toBe(false);
-    return Promise.resolve(new Response(Buffer.from([255, 216, 255, 217])));
-  });
-  const service = createSubjectAvatars({
-    root,
-    clock,
-    fetch,
-    archive: {
-      listSubjects: () => Promise.resolve([{ id: 'stripchat:42', providerId: 42 } as Subject]),
-      getSetting: (key) => Promise.resolve(settings.get(key) ?? null),
-      setSetting: (key, value) => {
-        settings.set(key, value);
-        return Promise.resolve();
-      },
-    },
-  });
-  try {
-    expect(subscribe).toHaveBeenCalledWith('subject-avatars', expect.any(Function));
-    await service.read('stripchat:42');
-    expect(fetch).not.toHaveBeenCalled();
-    const beat = subscribe.mock.calls[0][1];
-    await beat({ nowMs: 1, intervalMs: 300000 });
-    expect(fetch).toHaveBeenCalledTimes(1);
-    await service.read('stripchat:42');
-    await beat({ nowMs: 300001, intervalMs: 300000 });
-    expect(fetch).toHaveBeenCalledTimes(1);
-  } finally {
-    await service.close();
-    await clock.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 it('warms requested avatars, skips unchanged versions across restarts and retains valid bytes on failure', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'stv-avatar-'));
   const settings = new Map([
@@ -229,7 +151,7 @@ it('warms requested avatars, skips unchanged versions across restarts and retain
   ]);
   const image = Buffer.from([255, 216, 255, 217]);
   const archive = {
-    listSubjects: () => Promise.resolve([{ id: 'stripchat:42', providerId: 42 } as Subject]),
+    getSubject: () => Promise.resolve({ id: 'stripchat:42', providerId: 42 } as Subject),
     getSetting: (key: string) => Promise.resolve(settings.get(key) ?? null),
     setSetting: (key: string, value: string) => {
       settings.set(key, value);
@@ -239,10 +161,7 @@ it('warms requested avatars, skips unchanged versions across restarts and retain
   const fetch = vi.fn(() => Promise.resolve(new Response(image)));
   let service = createSubjectAvatars({ root, archive, fetch });
   try {
-    expect(await service.read('stripchat:42')).toBeNull();
-    const first = service.refresh();
-    expect(service.refresh()).toBe(first);
-    await first;
+    expect(await service.read('stripchat:42')).toEqual(image);
     expect(await service.read('stripchat:42')).toEqual(image);
     await service.refresh();
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -277,7 +196,7 @@ it('rejects an unsafe stored portrait URL without making a network request', asy
     root,
     fetch,
     archive: {
-      listSubjects: () => Promise.resolve([{ id: 'stripchat:42', providerId: 42 } as Subject]),
+      getSubject: () => Promise.resolve({ id: 'stripchat:42', providerId: 42 } as Subject),
       getSetting: () => Promise.resolve('https://attacker.invalid/portrait'),
       setSetting: () => Promise.resolve(),
     },
@@ -305,7 +224,7 @@ it('keeps failed avatar refresh observable through an idle heartbeat without exp
     root,
     fetch,
     archive: {
-      listSubjects: () => Promise.resolve([{ id: 'stripchat:42', providerId: 42 } as Subject]),
+      getSubject: () => Promise.resolve({ id: 'stripchat:42', providerId: 42 } as Subject),
       getSetting: () => Promise.resolve('https://static-cdn.strpst.com/avatars/private'),
       setSetting: () => Promise.resolve(),
     },
@@ -330,6 +249,32 @@ it('keeps failed avatar refresh observable through an idle heartbeat without exp
     await service.refresh();
     expect(service.status()).toMatchObject({ state: 'idle', failed: 0, error: null });
     expect(service.status().lastSuccessAtMs).toBeGreaterThan(0);
+  } finally {
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('coalesces first reads and never looks up unrequested subjects', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-avatar-demand-'));
+  const id = 'stripchat:123';
+  const getSubject = vi.fn((key: string) => Promise.resolve({ id: key } as Subject));
+  const getSetting = vi.fn(() => Promise.resolve('https://static-cdn.strpst.com/avatars/only'));
+  const image = Buffer.from([255, 216, 255, 217]);
+  const fetch = vi.fn(() => Promise.resolve(new Response(image)));
+  const service = createSubjectAvatars({
+    root,
+    fetch,
+    archive: { getSubject, getSetting, setSetting: () => Promise.resolve() },
+  });
+  try {
+    await service.refresh();
+    expect(getSetting).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await Promise.all([service.read(id), service.read(id)])).toEqual([image, image]);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(getSubject.mock.calls.map(([key]) => key)).toEqual([id]);
+    expect(service.status().nextRunAtMs).toBeNull();
   } finally {
     await service.close();
     await rm(root, { recursive: true, force: true });

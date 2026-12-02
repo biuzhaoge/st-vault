@@ -23,7 +23,7 @@ try {
     window.EventSource = class extends EventTarget {
       constructor(url) {
         super();
-        if (url !== '/api/sync') return new NativeSource(url);
+        if (new URL(url, location.href).pathname !== '/api/sync') return new NativeSource(url);
         queueMicrotask(() => {
           this.dispatchEvent(
             new MessageEvent('clock', {

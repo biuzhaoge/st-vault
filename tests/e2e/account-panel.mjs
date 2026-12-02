@@ -50,14 +50,20 @@ try {
   const input = page.getByLabel('Cookies', { exact: true });
   await input.waitFor();
   assert.equal(await input.inputValue(), secret);
-  const status = await page.evaluate(async () => (await fetch('/api/account-sync')).json());
+  const status = await page.evaluate(async () =>
+    (
+      await fetch('/api/account-sync', { headers: { 'x-stv-client': history.state.stvClient } })
+    ).json(),
+  );
   assert.equal(status.connected, false);
   assert.ok(!JSON.stringify(status).includes(secret));
   await page.reload();
   await open();
   await input.waitFor();
   assert.equal(await input.inputValue(), secret);
-  const rows = await page.evaluate(async () => (await fetch('/api/subjects')).json());
+  const rows = await page.evaluate(async () =>
+    (await fetch('/api/subjects', { headers: { 'x-stv-client': history.state.stvClient } })).json(),
+  );
   assert.ok(rows.every((row) => row.archived && !row.autoRecord));
   await panel.locator('.routing-item:not([aria-pressed="true"]):enabled').first().click();
   assert.equal(await input.inputValue(), '');

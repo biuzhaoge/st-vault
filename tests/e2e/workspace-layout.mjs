@@ -30,7 +30,7 @@ try {
       for (const english of [false, true]) {
         await page.setViewportSize({ width, height });
         await page.setContent(
-          `<style>${styles.join('\n')}</style><main class="app-shell studio-shell"><header class="topbar"><div class="brand"><img alt="ST" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"><span>ST Vault</span></div><nav class="header-tools">${(english ? ['Settings', 'Status', 'History'] : ['设置', '状态', '历史']).map((label) => `<div class="header-tool"><button class="tool-trigger" aria-label="${label}"><svg class="ui-icon"></svg><span class="tool-label">${label}</span></button></div>`).join('')}<button class="logout-button" aria-label="Exit"><svg class="ui-icon"></svg><span>${english ? 'Logout' : '退出'}</span></button></nav></header><div class="studio-workspace"><aside class="studio-viewer"><section class="inline-player"><div class="player-stage"><div class="player-picture"></div></div><div class="media-review"></div></section></aside><section class="aligned-arrangement"></section><div class="connection-rail"></div></div></main>`,
+          `<style>${styles.join('\n')}</style><main class="app-shell studio-shell"><header class="topbar"><div class="brand"><img alt="ST" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"><span>ST Vault</span></div><nav class="header-tools">${(english ? ['Settings', 'Status', 'History'] : ['设置', '状态', '历史']).map((label) => `<div class="header-tool"><button class="tool-trigger" aria-label="${label}"><svg class="ui-icon"></svg><span class="tool-label">${label}</span></button></div>`).join('')}<button class="logout-button" aria-label="Exit"><svg class="ui-icon"></svg><span>${english ? 'Sign out' : '退出'}</span></button></nav></header><div class="studio-workspace"><aside class="studio-viewer"><section class="inline-player"><div class="player-stage"><div class="player-picture"></div></div><div class="media-review"></div></section></aside><section class="aligned-arrangement"></section><div class="connection-rail"></div></div></main>`,
         );
         const boxes = await page.evaluate(() => {
           const rect = (selector) => {
@@ -46,6 +46,17 @@ try {
           };
           return {
             header: rect('.topbar'),
+            menuInsets: [...document.querySelectorAll('.header-tools button')].map((button) => {
+              const box = button.getBoundingClientRect();
+              const icon = button.querySelector('svg').getBoundingClientRect();
+              const label = button.querySelector('span').getBoundingClientRect();
+              return [
+                icon.left - box.left,
+                box.right - label.right,
+                icon.top - box.top,
+                box.bottom - icon.bottom,
+              ];
+            }),
             viewer: rect('.studio-viewer'),
             list: rect('.aligned-arrangement'),
             rail: rect('.connection-rail'),
@@ -70,6 +81,24 @@ try {
         near(boxes.header.left, boxes.viewer.left, 'header/player left');
         near(boxes.header.right, boxes.list.right, 'header/timeline right');
         assert.equal(boxes.visibleLabels, 4, 'Toolbar labels remain visible');
+        for (const [start, end, top, bottom] of boxes.menuInsets) {
+          near(start, end, 'menu content centered horizontally');
+          near(top, bottom, 'menu icon centered vertically');
+          assert(start >= 4 && end <= 12, `Menu pill should fit its label: ${start}, ${end}`);
+        }
+        if (touch) {
+          assert(
+            await page.locator('.logout-button').evaluate((button) => {
+              const box = button.getBoundingClientRect();
+              const x = box.left + box.width / 2;
+              const y = box.top + box.height / 2;
+              return [-21, 21].every(
+                (offset) => document.elementFromPoint(x, y + offset)?.closest('button') === button,
+              );
+            }),
+            'The compact menu keeps a 44px touch target',
+          );
+        }
         assert(
           boxes.tools.right <= boxes.header.right + 1,
           JSON.stringify({ width, height, english, boxes }),

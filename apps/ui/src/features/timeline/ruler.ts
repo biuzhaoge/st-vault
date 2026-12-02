@@ -1,6 +1,5 @@
 import { civilTime, fromCivilTime, slotTime } from '../../shared/lib/time';
 import { dayKey, dayLabel, clockLabel } from '../../shared/lib/date-label';
-import { tr } from '../../shared/lib/i18n';
 import { fullCalendar } from './archive-calendar';
 const MINUTE = 60000,
   HOUR = 60 * MINUTE,
@@ -15,7 +14,7 @@ export function calendarDivisions(
   to: number,
   overscan = 0,
   scale = fullCalendar.scale(from, to),
-): { atMs: number; position: number; level: 'day' | 'half-day' | 'hour' }[] {
+): { atMs: number; position: number; level: 'day' | 'hour' }[] {
   if (!(scale.duration > 0) || !Number.isFinite(scale.duration)) return [];
   const result: ReturnType<typeof calendarDivisions> = [];
   let atMs = from - overscan;
@@ -34,26 +33,25 @@ export function calendarDivisions(
     result.push({
       atMs,
       position: scale.position(atMs),
-      level: hour === 0 ? 'day' : hour === 12 * HOUR ? 'half-day' : 'hour',
+      level: hour === 0 ? 'day' : 'hour',
     });
     atMs += HOUR;
   }
   return result;
 }
-/** Date captions occupy the center of each visible day or half day. */
+/** Date captions occupy the center of each visible day. */
 export function rulerDays(
   from: number,
   to: number,
   overscan = 0,
   scale = fullCalendar.scale(from, to),
-): { atMs: number; position: number; width: number; half: 'am' | 'pm' | null }[] {
+): { atMs: number; position: number; width: number }[] {
   if (!(scale.duration > 0) || !Number.isFinite(scale.duration)) return [];
   const result: ReturnType<typeof rulerDays> = [];
   const first = Math.floor(civilTime(from - overscan) / DAY);
   for (let day = first, attempts = 0; attempts < 100; day++, attempts++) {
-    const atMs = slotTime(day * 2),
-      noon = slotTime(day * 2 + 1),
-      end = slotTime((day + 1) * 2);
+    const atMs = slotTime(day),
+      end = slotTime(day + 1);
     if (atMs >= to + overscan) break;
     const next = scale.nextVisible(atMs);
     if (next > atMs) {
@@ -67,12 +65,6 @@ export function rulerDays(
     if (right <= left) continue;
     result.push({
       atMs,
-      half:
-        visibleFrom === atMs && visibleTo === noon
-          ? 'am'
-          : visibleFrom === noon && visibleTo === end
-            ? 'pm'
-            : null,
       position: (left + right) / 2,
       width: right - left,
     });
@@ -101,10 +93,8 @@ export function rulerLabels(
     if (available < 34) return [];
     const full = dayLabel(day.atMs, now);
     const compact = dayKey(day.atMs).slice(5);
-    const half = day.half ? tr(day.half === 'am' ? '上午' : '下午') : '';
-    const halfWidth = half ? estimate(half, 10) + 3 : 0;
     const label =
-      estimate(full, 12) + halfWidth + hourLabelWidth('00:00') + 2 * gap <= available ||
+      estimate(full, 12) + hourLabelWidth('00:00') + 2 * gap <= available ||
       estimate(full, 12) <= estimate(compact, 12)
         ? full
         : compact;
@@ -112,9 +102,8 @@ export function rulerLabels(
       {
         ...day,
         label,
-        halfLabel: half,
-        title: half ? `${full} ${half}` : full,
-        widthPx: Math.min(available, Math.ceil(estimate(label, 12) + halfWidth)),
+        title: full,
+        widthPx: Math.min(available, Math.ceil(estimate(label, 12))),
       },
     ];
   });

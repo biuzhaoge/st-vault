@@ -61,42 +61,92 @@ async function fixture(mediaBytes?: Uint8Array) {
   };
 }
 describe('authenticated local live proxy routes', () => {
-  it('withdraws a socket waiting for admission and grants the next viewer on DELETE', async () => {
+  it('keeps old two-step clients compatible without holding a reservation socket open', async () => {
     const f = await fixture();
     const headers = { 'x-fixture-owner': 'owner-A' };
     try {
-      const origin = await f.app.listen({ host: '127.0.0.1', port: 0 });
-      const reserve = (signal?: AbortSignal) =>
-        fetch(`${origin}/api/subjects/stripchat:42/live-reservation`, {
-          method: 'POST',
-          headers,
-          signal,
-        });
-      const first = (await (await reserve()).json()) as { sessionId: string };
-      await (await reserve()).json();
-      let receive!: (signal: AbortSignal) => void;
-      const received = new Promise<AbortSignal>((resolve) => {
-        receive = resolve;
-      });
-      const original = f.live.reserve.bind(f.live);
-      vi.spyOn(f.live, 'reserve').mockImplementation((owner, subject, signal, previous) => {
-        receive(signal);
-        return original(owner, subject, signal, previous);
-      });
-      const controller = new AbortController();
-      const disconnect = expect(reserve(controller.signal)).rejects.toMatchObject({
-        name: 'AbortError',
-      });
-      const socket = await received;
-      controller.abort();
-      await disconnect;
-      await vi.waitFor(() => expect(socket.aborted).toBe(true));
-      const next = reserve();
-      await fetch(`${origin}/api/live/${first.sessionId}`, { method: 'DELETE', headers });
-      const granted = await next;
-      expect(granted.status).toBe(200);
-      expect(await granted.json()).toHaveProperty('sessionId');
+      const ids = await Promise.all(
+        Array.from(
+          { length: 12 },
+          async () =>
+            (
+              await f.app.inject({
+                method: 'POST',
+                url: '/api/subjects/stripchat:42/live-reservation',
+                headers,
+              })
+            ).json<{ sessionId: string }>().sessionId,
+        ),
+      );
+      expect(new Set(ids).size).toBe(12);
       expect(f.downloads).toEqual([]);
+      const opened = await f.app.inject({
+        method: 'POST',
+        url: '/api/subjects/stripchat:42/live',
+        headers: { ...headers, 'x-stv-live-reservation': ids[11] },
+      });
+      expect(opened.json<LivePlaybackResponse>().sessionId).toBe(ids[11]);
+      expect((await f.app.inject({ url: '/api/live/progress', headers })).json()).toEqual({
+        'stripchat:42': { phase: 'ready' },
+      });
+      expect(
+        (
+          await f.app.inject({ url: '/api/live/progress', headers: { 'x-fixture-owner': 'B' } })
+        ).json(),
+      ).toEqual({});
+    } finally {
+      await f.close();
+    }
+  });
+  it('propagates the browser tab on the opening response and native HLS init and media URLs', async () => {
+    const f = await fixture();
+    const tab = '20000000-0000-4000-8000-000000000002';
+    const stream = '10000000-0000-4000-8000-000000000001';
+    const headers = { 'x-fixture-owner': 'A' };
+    try {
+      const opening = await f.app.inject({
+        method: 'POST',
+        url: '/api/subjects/stripchat:42/live',
+        headers: { ...headers, 'x-stv-client': tab, 'x-stv-live-id': stream },
+      });
+      const opened = opening.json<LivePlaybackResponse>();
+      expect(opened.sessionId).toBe(stream);
+      expect(opened.manifestUrl).toBe(`/api/live/${stream}/manifest.m3u8?stvClient=${tab}`);
+      const playlist = await f.app.inject({ url: opened.manifestUrl, headers });
+      const paths = [...playlist.body.matchAll(/(\/api\/live\/[^"\n]+)/g)].map((match) => match[1]);
+      expect(paths).toHaveLength(2);
+      for (const path of paths) {
+        expect(new URL(path, 'http://fixture.invalid').searchParams.getAll('stvClient')).toEqual([
+          tab,
+        ]);
+        expect((await f.app.inject({ url: path, headers })).statusCode).toBe(200);
+      }
+    } finally {
+      await f.close();
+    }
+  });
+  it('releases wall sessions in one idempotent request without affecting another owner', async () => {
+    const f = await fixture();
+    try {
+      const open = (owner: string) => f.live.create(owner, 'stripchat:42');
+      const [first, second, other] = await Promise.all([open('A'), open('A'), open('B')]);
+      const body = { sessionIds: [first.sessionId, second.sessionId, other.sessionId] };
+      for (let attempt = 0; attempt < 2; attempt++)
+        expect(
+          (
+            await f.app.inject({
+              method: 'POST',
+              url: '/api/live/close',
+              headers: { 'x-fixture-owner': 'A' },
+              payload: body,
+            })
+          ).statusCode,
+        ).toBe(204);
+      for (const session of [first, second])
+        await expect(f.live.manifest('A', session.sessionId)).rejects.toMatchObject({
+          code: 'live_not_found',
+        });
+      await expect(f.live.manifest('B', other.sessionId)).resolves.toContain('#EXTM3U');
     } finally {
       await f.close();
     }

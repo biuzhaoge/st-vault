@@ -117,103 +117,76 @@ function fixture(protectedMode = false) {
     secret,
   };
 }
-it('admits the configured number of sessions for one administrator instead of a fixed pair', async () => {
+it('lets one owner keep more live streams than simultaneous opens', async () => {
   const f = fixture();
-  const live = f.create({ maxSessions: 8, maxOwnerSessions: 4, openConcurrency: 4 });
-  const results = await Promise.allSettled(
-    Array.from({ length: 4 }, () => live.create('owner', 'stripchat:42')),
+  const live = f.create({ openConcurrency: 1 });
+  const viewers = await Promise.all(
+    Array.from({ length: 36 }, () => live.create('owner', 'stripchat:42')),
   );
-  expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(4);
-  await expect(live.create('owner', 'stripchat:42')).rejects.toMatchObject({ code: 'live_busy' });
+  expect(new Set(viewers.map(({ sessionId }) => sessionId)).size).toBe(36);
+  expect(f.requested.filter((url) => url.includes('_auto.m3u8'))).toHaveLength(1);
+  await expect(live.manifest('owner', viewers[0].sessionId)).resolves.toContain('#EXTM3U');
 });
-it('lets the owner cancel a pending or just-granted reservation before receiving its response', async () => {
-  const live = fixture().create({ maxSessions: 1, maxOwnerSessions: 1 });
-  const signal = new AbortController().signal;
-  const a = '10000000-0000-4000-8000-000000000001';
-  const b = '10000000-0000-4000-8000-000000000002';
-  try {
-    expect(await live.reserve('A', 'stripchat:42', signal, undefined, a)).toEqual({ sessionId: a });
-    const pending = live.reserve('A', 'stripchat:42', signal, undefined, b);
-    const cancelled = expect(pending).rejects.toMatchObject({ code: 'live_cancelled' });
-    await expect(live.destroy('B', b)).rejects.toThrow();
-    await expect(live.reserve('B', 'stripchat:42', signal, undefined, b)).rejects.toThrow();
-    await live.destroy('A', b);
-    await cancelled;
-    const next = live.reserve('A', 'stripchat:42', signal, undefined, b);
-    await live.destroy('A', a);
-    await live.destroy('A', b);
-    expect(await next).toEqual({ sessionId: b });
-    expect(await live.reserve('B', 'stripchat:42', signal)).toHaveProperty('sessionId');
-  } finally {
-    await live.close();
-  }
+
+it('opens a client-chosen session ID immediately and allows only its owner to cancel it', async () => {
+  const live = fixture().create();
+  const id = '10000000-0000-4000-8000-000000000001';
+  const first = await live.create('A', 'stripchat:42', undefined, undefined, undefined, id);
+  expect(first.sessionId).toBe(id);
+  await expect(
+    live.create('B', 'stripchat:42', undefined, undefined, undefined, id),
+  ).rejects.toMatchObject({ code: 'live_busy' });
+  await expect(live.destroy('B', id)).rejects.toMatchObject({ code: 'live_not_found' });
+  await live.destroy('A', id);
+  await expect(live.manifest('A', id)).rejects.toMatchObject({ code: 'live_not_found' });
 });
-it('queues reservations by eligible owner and opens independent leases only after a grant', async () => {
+
+it('keeps legacy reservations immediately claimable, owner-bound and isolated by subject', async () => {
   const f = fixture();
-  const live = f.create({ maxSessions: 2, maxOwnerSessions: 1 });
+  const live = f.create();
   const signal = new AbortController().signal;
-  const first = await live.reserve('A', 'stripchat:42', signal);
-  const pending = live.reserve('A', 'stripchat:42', signal);
-  const granted = vi.fn();
-  void pending.then(granted);
-  const other = await live.reserve('B', 'stripchat:42', signal);
-  expect(granted).not.toHaveBeenCalled();
+  const [first, second] = await Promise.all([
+    live.reserve('A', 'stripchat:42', signal),
+    live.reserve('A', 'stripchat:42', signal),
+  ]);
+  expect(first.sessionId).not.toBe(second.sessionId);
   expect(f.provider.status).not.toHaveBeenCalled();
-  await expect(
-    live.create('B', 'stripchat:42', signal, undefined, first.sessionId),
-  ).rejects.toMatchObject({ code: 'live_not_found' });
-  await expect(
-    live.create('A', 'stripchat:99', signal, undefined, first.sessionId),
-  ).rejects.toMatchObject({ code: 'live_not_found' });
-  const opened = await live.create('A', 'stripchat:42', signal, undefined, first.sessionId);
-  expect(opened.sessionId).toBe(first.sessionId);
+  for (const [owner, subject] of [
+    ['B', 'stripchat:42'],
+    ['A', 'stripchat:99'],
+  ])
+    await expect(
+      live.create(owner, subject, signal, undefined, first.sessionId),
+    ).rejects.toMatchObject({ code: 'live_not_found' });
+  expect(
+    (await live.create('A', 'stripchat:42', signal, undefined, first.sessionId)).sessionId,
+  ).toBe(first.sessionId);
   await expect(
     live.create('A', 'stripchat:42', signal, undefined, first.sessionId),
   ).rejects.toMatchObject({ code: 'live_not_found' });
-  const last = live.reserve('C', 'stripchat:42', signal);
-  const lastGranted = vi.fn();
-  void last.then(lastGranted);
-  await live.destroy('A', opened.sessionId);
-  const next = await pending;
-  expect(lastGranted).not.toHaveBeenCalled();
-  expect(next.sessionId).not.toBe(other.sessionId);
-  await live.destroy('B', other.sessionId);
-  expect((await last).sessionId).not.toBe(next.sessionId);
+  await live.destroyOwner('A');
+  await expect(
+    live.create('A', 'stripchat:42', signal, undefined, second.sessionId),
+  ).rejects.toMatchObject({ code: 'live_not_found' });
 });
 
-it('withdraws waiting playback on disconnect, logout and shutdown, without opening an upstream', async () => {
-  const f = fixture();
-  const live = f.create({ maxSessions: 1 });
-  const signal = new AbortController().signal;
-  await live.reserve('A', 'stripchat:42', signal);
-  const cancelled = new AbortController();
-  const first = live.reserve('B', 'stripchat:42', cancelled.signal);
-  const second = live.reserve('C', 'stripchat:42', signal);
-  const third = live.reserve('D', 'stripchat:42', signal);
-  const results = Promise.allSettled([first, second, third]);
-  cancelled.abort();
-  await live.destroyOwner('C');
-  await live.close();
-  for (const result of await results)
-    expect(result).toMatchObject({ status: 'rejected', reason: { code: 'live_cancelled' } });
-  expect(f.provider.status).not.toHaveBeenCalled();
-});
-it('expires an unclaimed reservation and bounds pending transports independently of viewers', async () => {
+it('expires unclaimed reservations without starting an upstream', async () => {
   vi.useFakeTimers();
   try {
     const f = fixture();
-    const live = f.create({ maxSessions: 1, maxRequests: 1, idleMs: 5000 });
+    const live = f.create({ idleMs: 5000 });
     const signal = new AbortController().signal;
     const first = await live.reserve('A', 'stripchat:42', signal);
     await expect(live.manifest('A', first.sessionId)).rejects.toMatchObject({
       code: 'live_not_found',
     });
-    const second = live.reserve('B', 'stripchat:42', signal);
-    await expect(live.reserve('C', 'stripchat:42', signal)).rejects.toMatchObject({
-      code: 'live_busy',
-    });
     await vi.advanceTimersByTimeAsync(5000);
-    expect((await second).sessionId).not.toBe(first.sessionId);
+    await expect(
+      live.create('A', 'stripchat:42', signal, undefined, first.sessionId),
+    ).rejects.toMatchObject({ code: 'live_not_found' });
+    await expect(live.reserve('A', 'stripchat:42', AbortSignal.abort())).rejects.toMatchObject({
+      code: 'live_cancelled',
+    });
     expect(f.provider.status).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
@@ -255,9 +228,12 @@ describe('bounded owner-bound anonymous live HLS', () => {
     const replacement = await live.create('owner-A', 'stripchat:42', undefined, first.sessionId);
     expect(replacement.sessionId).not.toBe(first.sessionId);
     await expect(live.manifest('owner-A', otherTab.sessionId)).resolves.toContain('#EXTM3U');
-    await expect(
-      live.create('owner-A', 'stripchat:42', undefined, 'foreign-id'),
-    ).rejects.toMatchObject({ code: 'live_busy' });
+    const foreign = await live.create('owner-B', 'stripchat:42');
+    await live.create('owner-A', 'stripchat:42', undefined, foreign.sessionId);
+    await expect(live.manifest('owner-B', foreign.sessionId)).resolves.toContain('#EXTM3U');
+    await expect(live.manifest('owner-A', first.sessionId)).rejects.toMatchObject({
+      code: 'live_not_found',
+    });
   });
   it('retains the authoritative terminal cause after a failing manifest releases its session', async () => {
     const f = fixture();
@@ -352,17 +328,19 @@ describe('bounded owner-bound anonymous live HLS', () => {
       code: 'live_not_found',
     });
   });
-  it('renews active playback past thirty minutes, expires idle sessions and bounds each owner', async () => {
+  it('renews active playback past thirty minutes and expires idle sessions independently', async () => {
     const f = fixture(),
       live = f.create({ idleMs: 60000 }),
       opened = await live.create('owner', 'stripchat:42');
-    await live.create('owner', 'stripchat:42');
-    await expect(live.create('owner', 'stripchat:42')).rejects.toMatchObject({ code: 'live_busy' });
+    const idle = await live.create('owner', 'stripchat:42');
     for (let index = 0; index < 40; index++) {
       f.advance(50000);
       await live.manifest('owner', opened.sessionId);
     }
     expect(f.provider.status).toHaveBeenCalledOnce();
+    await expect(live.manifest('owner', idle.sessionId)).rejects.toMatchObject({
+      code: 'live_not_found',
+    });
     f.advance(60001);
     await expect(live.manifest('owner', opened.sessionId)).rejects.toMatchObject({
       code: 'live_not_found',

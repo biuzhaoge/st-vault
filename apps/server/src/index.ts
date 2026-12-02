@@ -159,7 +159,6 @@ try {
     transportSignal,
     supervisor: { reconcile: () => supervisor?.reconcile() ?? Promise.resolve() },
     vault,
-    onImported: (ids) => previews?.warmSubjectImages?.(ids),
   });
   const bindAccountSite = (): void => {
     const origin =

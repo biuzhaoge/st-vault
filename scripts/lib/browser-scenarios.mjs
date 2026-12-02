@@ -2,6 +2,7 @@
 export const browserGroups = [
   [
     'logout-recovery',
+    'client-takeover',
     'account-panel',
     'global-recording',
     'directory-filters',
@@ -37,6 +38,7 @@ export const browserGroups = [
     'history-follow',
     'display-clock',
     'sync-request-budget',
+    'foreground-feedback',
   ],
   [
     'timeline-navigation',
@@ -49,6 +51,8 @@ export const browserGroups = [
     'deletion-empty-selection',
     'deletion-receipt',
     'deletion-intent',
+    'deletion-feedback',
+    'deletion-observer-tab',
     'durable-deletion',
     'onboarding',
     'workbench',

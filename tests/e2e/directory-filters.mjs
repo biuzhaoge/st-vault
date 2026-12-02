@@ -230,7 +230,9 @@ try {
     assert.equal(await preview.getAttribute('aria-description'), null);
   }
   for (const value of allRows) {
-    const image = rowFor(value).locator('.track-cover-cell .track-cover');
+    const cell = rowFor(value).locator('.track-cover-cell');
+    await cell.scrollIntoViewIfNeeded();
+    const image = cell.locator('.track-cover');
     await image.waitFor();
     await image.evaluate((element) => element.decode());
     const { fit, width, height } = await image.evaluate((element) => ({
@@ -245,6 +247,7 @@ try {
       `Cover fit for row ${value}`,
     );
   }
+  await firstRow.scrollIntoViewIfNeeded();
   for (const [value, status, message] of [
     [6, 'offline', '地区限制'],
     [300, 'archived', '地区限制'],

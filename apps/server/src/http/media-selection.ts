@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { foregroundSignal } from './foreground.js';
 import { z } from 'zod';
 import { MAX_SNAPSHOT_SELECTION } from '@st-vault/api-schema';
 import type { ArchivePort } from '../ports.js';
@@ -29,7 +30,7 @@ async function prepare<T>(
   request.raw.once('aborted', cancel);
   reply.raw.once('close', cancel);
   try {
-    return await action(controller.signal);
+    return await action(foregroundSignal(request, controller.signal));
   } finally {
     request.raw.removeListener('aborted', cancel);
     reply.raw.removeListener('close', cancel);
@@ -39,7 +40,7 @@ export function registerMediaSelection(
   app: FastifyInstance,
   archive: ArchivePort,
   clock?: SyncClock,
-  onSeenChanged?: () => void,
+  onSeenChanged?: (id: string) => void,
 ): void {
   app.post('/api/subjects/:id/unit-seen', async (request, reply) => {
     if (!archive.markUnitsSeen) return reply.code(503).send({ error: 'archive_unavailable' });
@@ -54,7 +55,7 @@ export function registerMediaSelection(
       .strict()
       .parse(request.body);
     const result = await archive.markUnitsSeen(id, evidence);
-    if (result.changed) onSeenChanged?.();
+    if (result.changed) onSeenChanged?.(id);
     return result;
   });
   app.post('/api/subjects/:id/media-selection', async (request, reply) => {

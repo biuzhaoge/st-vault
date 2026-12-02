@@ -1,4 +1,5 @@
 import { ImageAdmission, imagePriority, type ImagePriority } from './image-admission';
+import { clientId, clientSignal, localApiUrl } from './workspace-client';
 export type { ImagePriority } from './image-admission';
 export const liveCoverRefreshMs = 30000;
 export class ImagePendingError extends Error {
@@ -138,11 +139,17 @@ export class ImageLoader {
       if (job.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
       timer = setTimeout(() => job.controller.abort(), 12000);
       const previous = this.cache.get(job.url);
+      const headers = new Headers();
+      const scoped = localApiUrl(job.url) !== null;
+      if (scoped) headers.set('x-stv-client', clientId());
+      if (previous?.etag) headers.set('If-None-Match', previous.etag);
       const request: RequestInit & { priority: 'high' | 'auto' | 'low' } = {
-        signal: job.controller.signal,
+        signal: scoped
+          ? AbortSignal.any([job.controller.signal, clientSignal()])
+          : job.controller.signal,
         credentials: 'same-origin',
         cache: 'no-store',
-        ...(previous?.etag ? { headers: { 'If-None-Match': previous.etag } } : {}),
+        headers,
         priority:
           job.priority === 'interactive' ? 'high' : job.priority === 'prefetch' ? 'low' : 'auto',
       };

@@ -36,6 +36,7 @@ const errors: Record<string, string> = {
   library_checkpoint_failed: '媒体库检查点未完成，日志仍保留，将再次尝试。',
   library_write_recovery_required: '媒体库持久写入中断，请恢复存储后重启服务。',
   recording_unit_index_failed: '录像索引未完成，请检查归档状态。',
+  timeline_index_migration_failed: '时间线摘要迁移暂未完成，将自动继续。',
   orphan_cleanup_failed: '遗留文件检查未完成，请检查归档状态。',
   run_heartbeat_failed: '运行心跳未写入，正在重新尝试。',
   screenshot_invalidation_failed: '截图更新未完成，将再次尝试。',
@@ -63,6 +64,7 @@ const groups = {
     ['deletion', '录像删除'],
     ['snapshot-maintenance', '截图维护'],
     ['archive-index', '录像整理'],
+    ['timeline-index-migration', '时间线摘要迁移'],
     ['favorite-materialization', '收藏整理', true],
   ],
   storage: [
@@ -161,6 +163,24 @@ export function backgroundTaskAlert(tasks: BackgroundTask[]): string | undefined
 
 function scheduledValue(task: BackgroundTask, now: number): StatusValue {
   const issue = issueStatus(task);
+  if (task.id === 'timeline-index-migration') {
+    const progress =
+      task.total !== undefined && task.processed !== undefined
+        ? tr('已迁移 {{v0}} / {{v1}} 位主播', {
+            v0: task.processed.toLocaleString(),
+            v1: task.total.toLocaleString(),
+          })
+        : undefined;
+    if (issue)
+      return { ...issue, note: [progress, issue.note].filter(Boolean).join(' · ') || undefined };
+    if (task.state === 'idle') return { text: tr('已完成'), tone: 'ok', note: progress };
+    if (task.state === 'paused') return { text: tr('已暂停'), note: progress };
+    return {
+      text: tr(task.state === 'running' ? '迁移中' : '等待迁移'),
+      tone: task.state === 'running' ? 'busy' : undefined,
+      note: progress,
+    };
+  }
   if (issue) return issue;
   if (task.detail === 'screenshot-storage-opening')
     return { text: tr('正在打开截图存储'), tone: 'busy' };

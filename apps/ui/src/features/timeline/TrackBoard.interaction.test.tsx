@@ -97,11 +97,12 @@ function setup(
   const header = find(tree, 'track-header-viewport');
   const table = find(tree, 'track-table');
   if (!scroller || !header || !table) throw new Error('Missing track viewport');
+  const measureRuler = vi.fn(() => ({ left: 0, width: options.renderedWidth ?? 100 }));
   (header as unknown as { ref: { current: unknown } }).ref.current = {
     style: { setProperty: vi.fn() },
     querySelector: () => ({
       clientWidth: 100,
-      getBoundingClientRect: () => ({ left: 0, width: options.renderedWidth ?? 100 }),
+      getBoundingClientRect: measureRuler,
     }),
   };
   const preview = vi.fn();
@@ -141,7 +142,7 @@ function setup(
       ...extra,
     });
   };
-  return { choose, fire, preview, open, move, currentTarget };
+  return { choose, fire, preview, open, move, currentTarget, measureRuler };
 }
 beforeEach(() => {
   stateUpdates.mockClear();
@@ -196,17 +197,39 @@ it('uses the final coordinate for reverse selection too', () => {
     expect.any(AbortSignal),
   );
 });
-it('removes the released draft immediately and leaves no empty selection feedback', async () => {
-  const { fire, preview } = setup();
-  fire('onPointerDown', 20);
-  fire('onPointerMove', 60);
-  flushFrame();
-  preview.mockClear();
-  fire('onPointerUp', 60);
-  expect(preview).toHaveBeenLastCalledWith(null);
-  await Promise.resolve();
-  expect(preview.mock.calls.every(([value]) => value === null)).toBe(true);
-});
+it.each([false, true])(
+  'keeps the release visible while its bounds are unknown (partial: %s)',
+  async (partial) => {
+    if (partial)
+      trackPlan.mockReturnValueOnce({
+        get: () => ({
+          pendingRanges: [{ fromMs: 1300, toMs: 1500 }],
+          coverage: {
+            subjectId: subject.id,
+            fromMs: 1000,
+            toMs: 2000,
+            revision: 1,
+            unlocatedCount: 0,
+            buckets: [],
+          },
+          bands: [],
+        }),
+        getVisible: () => new Map(),
+      });
+    const { fire, preview } = setup();
+    fire('onPointerDown', 20);
+    fire('onPointerMove', 60);
+    flushFrame();
+    preview.mockClear();
+    fire('onPointerUp', 60);
+    expect(preview).toHaveBeenLastCalledWith({
+      id: subject.id,
+      range: { fromMs: 1200, toMs: 1600 },
+    });
+    await Promise.resolve();
+    expect(preview).toHaveBeenLastCalledWith(null);
+  },
+);
 it('draws the raw range while dragging and snaps loaded edges immediately on release', () => {
   trackPlan.mockReturnValueOnce({
     get: () => ({
@@ -272,10 +295,11 @@ it('shows an empty drag normally, then clears it immediately while validating fr
   expect(request).not.toHaveBeenCalled();
 });
 it('uses the same fractional geometry for pointer origin and release distance', () => {
-  const { fire, choose } = setup({ renderedWidth: 100.4 });
+  const { fire, choose, measureRuler } = setup({ renderedWidth: 100.4 });
   fire('onPointerDown', 10.04);
   fire('onPointerMove', 90.36);
   fire('onPointerUp', 90.36);
+  expect(measureRuler).toHaveBeenCalledTimes(1);
   expect(choose).toHaveBeenCalledExactlyOnceWith(
     subject,
     { fromMs: 1100, toMs: 1900 },
@@ -418,13 +442,13 @@ it('leaves vertical touch movement to native scrolling and still accepts a horiz
   );
 });
 
-it('queries the complete calendar window when viewing the upcoming half of today', () => {
+it('queries the complete calendar window including remaining hours today', () => {
   const day = 86400000,
     start = Date.UTC(2026, 10, 7, 16);
   TrackBoard({
     subjects: [subject],
     selectedId: null,
-    fromMs: start + day / 2,
+    fromMs: start,
     toMs: start + day,
     selection: { fromMs: start, toMs: start + 1800000 },
     timelineStartMs: start - day,
@@ -437,6 +461,6 @@ it('queries the complete calendar window when viewing the upcoming half of today
     onRecordingChange: () => Promise.resolve(),
   });
   expect(trackPlan).toHaveBeenLastCalledWith(
-    expect.objectContaining({ fromMs: start + day / 2, toMs: start + day }),
+    expect.objectContaining({ fromMs: start, toMs: start + day }),
   );
 });

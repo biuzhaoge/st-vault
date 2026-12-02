@@ -1,6 +1,7 @@
-import { subtractRanges } from '../../shared/lib/deletion-projection';
+import { subtractRanges } from '../../shared/lib/time-ranges';
 import { join, slice } from './directory-row';
 import { trackData, type TrackData, type WorkbenchResponse } from './track-data';
+import { retainVisibility } from './unit-visibility';
 
 export function asRow(data: TrackData): WorkbenchResponse['rows'][number] {
   const { subjectId, fromMs, toMs } = data.coverage;
@@ -31,7 +32,7 @@ export function retainKnownRanges(incoming: TrackData, sources: Iterable<TrackDa
       gaps[0].fromMs <= fromMs &&
       gaps[0].toMs >= toMs
     )
-      return source;
+      return retainVisibility(source, incoming.coverage.visibleUnitRanges);
     const overlaps = gaps
       .map((g) => ({ fromMs: Math.max(g.fromMs, c.fromMs), toMs: Math.min(g.toMs, c.toMs) }))
       .filter((g) => g.toMs > g.fromMs);
@@ -48,5 +49,8 @@ export function retainKnownRanges(incoming: TrackData, sources: Iterable<TrackDa
   );
   for (const range of fresh) pieces.push(slice(asRow(incoming), range));
   pieces.sort((a, b) => a.coverage.fromMs - b.coverage.fromMs);
-  return trackData(join(pieces, fromMs, toMs), true);
+  return trackData(
+    retainVisibility(join(pieces, fromMs, toMs), incoming.coverage.visibleUnitRanges),
+    true,
+  );
 }

@@ -1,4 +1,5 @@
 import type { ServerResponse } from 'node:http';
+import type { FavoriteCommit } from '../ports.js';
 import { syncTopics, type SyncChange, type SyncTopic } from '@st-vault/api-schema';
 import type { SyncClock } from '../runtime/sync-clock.js';
 
@@ -47,6 +48,11 @@ export function createSyncHub(options: {
     client.dispose();
     client.response.destroy();
   };
+  const endSession = (client: Client): void => {
+    client.dispose();
+    if (!client.response.destroyed && !client.response.writableEnded)
+      client.response.end('event: session-ended\ndata: {}\n\n');
+  };
   const write = (client: Client, data: string): void => {
     if (client.response.destroyed || client.response.writableEnded) {
       client.dispose();
@@ -61,7 +67,7 @@ export function createSyncHub(options: {
   };
   const tick = async (): Promise<void> => {
     if (running || closed || !clients.size) return;
-    for (const client of clients) if (!options.authorized(client.owner)) closeClient(client);
+    for (const client of clients) if (!options.authorized(client.owner)) endSession(client);
     if (!clients.size) return;
     running = true;
     lastRunAtMs = now();
@@ -73,12 +79,21 @@ export function createSyncHub(options: {
             client,
             `event: clock\ndata: ${JSON.stringify({ atMs: now(), intervalMs: options.clock.intervalMs() })}\n\n`,
           );
+      const personalAtRead = fingerprints.get('personal');
       const values = await options.read(),
         topics: SyncTopic[] = [];
       if (closed) return;
       for (const topic of fingerprintedTopics) {
+        const known = fingerprints.get(topic);
+        // A favorite can commit while this older snapshot is being read.
         if (
-          values[topic] !== fingerprints.get(topic) &&
+          topic === 'personal' &&
+          known !== personalAtRead &&
+          Number(values.personal) < Number(known)
+        )
+          continue;
+        if (
+          values[topic] !== known &&
           (options.clock || now() - (sentAt.get(topic) ?? -Infinity) >= minimum[topic])
         ) {
           fingerprints.set(topic, values[topic]);
@@ -126,6 +141,15 @@ export function createSyncHub(options: {
     },
     { everyPulse: true },
   );
+  function notify(topic: SyncTopic | SyncTopic[], scope?: Omit<SyncChange, 'topics'>): void {
+    if (closed) return;
+    const topics = [...new Set(Array.isArray(topic) ? topic : [topic])];
+    const frame = `event: change\ndata: ${JSON.stringify({ topics, atMs: now(), ...scope })}\n\n`;
+    for (const client of clients) {
+      if (!options.authorized(client.owner)) endSession(client);
+      else write(client, frame);
+    }
+  }
   return {
     status: () => ({
       clients: clients.size,
@@ -179,16 +203,15 @@ export function createSyncHub(options: {
     invalidate(topic: FingerprintedTopic): void {
       fingerprints.delete(topic);
     },
-    notify(topic: SyncTopic | SyncTopic[]): void {
-      if (closed) return;
-      const topics = [...new Set(Array.isArray(topic) ? topic : [topic])];
-      for (const client of clients) {
-        if (!options.authorized(client.owner)) closeClient(client);
-        else write(client, `event: change\ndata: ${JSON.stringify({ topics, atMs: now() })}\n\n`);
-      }
+    notify,
+    notifyFavorites({ subjectId, previousRevision, revision }: FavoriteCommit): void {
+      // Only acknowledge a contiguous commit. A gap still needs a global reconciliation.
+      if (fingerprints.get('personal') === String(previousRevision))
+        fingerprints.set('personal', String(revision));
+      notify('personal', { timelineSubjectIds: [subjectId] });
     },
     closeOwner(owner: string): void {
-      for (const client of clients) if (client.owner === owner) closeClient(client);
+      for (const client of clients) if (client.owner === owner) endSession(client);
     },
     async close(): Promise<void> {
       closed = true;

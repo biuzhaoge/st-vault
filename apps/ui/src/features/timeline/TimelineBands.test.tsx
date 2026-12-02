@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TimelineBands, TrackLoading, type TrackData } from './TimelineBands';
+import { trackData } from './track-data';
 import { ArchiveCalendar } from './archive-calendar';
 import { useLayoutMotion } from '../../design/use-layout-motion';
 import {
@@ -38,6 +39,51 @@ afterEach(() => {
   vi.restoreAllMocks();
   clearDeletionProjections();
 });
+it('immediately distinguishes an unverified off-page deletion from a favorite and from confirmed footage', () => {
+  const input = data([]);
+  const range = { fromMs: 1000, toMs: 3000 };
+  input.coverage.buckets = [{ ...range, coveredMs: 2000, segmentCount: 10 }];
+  input.coverage.favoriteSpans = [{ fromMs: 2600, toMs: 2700 }];
+  beginDeletionProjection(
+    'page-two',
+    'one',
+    { kind: 'range', mode: 'unliked', ...range },
+    [{ fromMs: 1000, toMs: 1500 }],
+    [],
+  );
+  const html = renderToStaticMarkup(<TimelineBands data={input} {...range} />);
+  expect(html).toContain('data-deletion-pending="true"');
+  expect(html).toContain('data-favorite="true"');
+  expect(html).not.toContain('data-seen="false"');
+});
+it('uses a newer visibility read while the summary is stale, including a unit recorded after acceptance', () => {
+  const input = data([]);
+  const range = { fromMs: 1000, toMs: 3000 };
+  input.coverage.buckets = [{ ...range, coveredMs: 2000, segmentCount: 10 }];
+  const survivor = { fromMs: 2600, toMs: 2700 };
+  input.coverage.visibleUnitRanges = [{ ...range, revision: 5, spans: [survivor] }];
+  beginDeletionProjection('done', 'one', { kind: 'range', mode: 'unliked', ...range }, [range], []);
+  adoptDeletionProjection({
+    id: 'done',
+    subjectId: 'one',
+    state: 'running',
+    total: 10,
+    processed: 0,
+    reclaimedBytes: 0,
+    ...range,
+    createdAtMs: 1,
+    updatedAtMs: 2,
+    error: null,
+    deletionRevision: 4,
+  });
+  const html = renderToStaticMarkup(<TimelineBands data={input} {...range} />);
+  expect(html).toMatch(/class="track-clip"[^>]*width:5%/);
+  expect(html).not.toContain('data-deletion-pending');
+  input.coverage.visibleUnitRanges[0].spans = [];
+  expect(renderToStaticMarkup(<TimelineBands data={input} {...range} />)).not.toContain(
+    'track-clip',
+  );
+});
 it('retires a published deletion mask only in blocks read after publication', () => {
   const range = { fromMs: 1000, toMs: 3000 };
   const input = data([]);
@@ -62,6 +108,33 @@ it('retires a published deletion mask only in blocks read after publication', ()
   });
   const html = renderToStaticMarkup(<TimelineBands data={input} {...range} />);
   expect(html).toMatch(/class="track-clip"[^>]*left:min\(50%[^>]*width:50%/);
+});
+it('shows a surviving unit during a cold summary rebuild without inventing its covered duration', () => {
+  const range = { fromMs: 1000, toMs: 3000 },
+    survivor = { fromMs: 2500, toMs: 2600 };
+  const input = trackData(
+    {
+      subjectId: 'one',
+      pendingRanges: [range],
+      coverage: {
+        ...data([]).coverage,
+        revision: 5,
+        buckets: [],
+        visibleUnitRanges: [{ ...range, revision: 5, spans: [survivor] }],
+      },
+      status: { subjectId: 'one', ...range, buckets: [] },
+    },
+    true,
+  );
+  expect(input.refreshRanges).toEqual([range]);
+  expect(input.pendingRanges).toBeUndefined();
+  const html = renderToStaticMarkup(<TimelineBands data={input} {...range} />);
+  expect(html).toContain('data-unit-footprint="true"');
+  expect(html).not.toContain('录像 0 秒');
+  input.coverage.revision = 6;
+  expect(renderToStaticMarkup(<TimelineBands data={input} {...range} />)).not.toContain(
+    'data-unit-footprint',
+  );
 });
 it.each([true, false])(
   'keeps protected seen coverage before and after the demand read (%s)',

@@ -9,9 +9,10 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { subjectDirectory, type LiveProgress, type Subject } from '@st-vault/api-schema';
-import { ApiError, request } from '../../shared/lib/api';
+import { ApiError } from '../../shared/lib/api';
 import { tr } from '../../shared/lib/i18n';
-import { useSyncClock, useSyncRefresh } from '../../shared/lib/sync';
+import { useSyncClock } from '../../shared/lib/sync';
+import { useMonitorProgress } from './monitor-progress';
 import { liveCoverRefreshMs } from '../../shared/lib/image-loader';
 import { MediaSlot, sourceKey, type MediaSlotHandle, type PlayerSource } from '../player/MediaSlot';
 import { PlaybackNoticeContent } from '../player/PlaybackNoticeContent';
@@ -295,44 +296,29 @@ function MonitorStream({ subject, onUnauthorized, registerStream }: Props): JSX.
     };
   }, [retryAt, attempt]);
 
-  useSyncRefresh(
-    ['playback'],
-    async (signal) => {
-      try {
-        const value = await request<LiveProgress | null>(
-          `/api/subjects/${encodeURIComponent(subject.id)}/live-progress`,
-          { signal },
-        );
-        if (signal.aborted || !value) return;
-        if (current && 'source' in current && value.phase === 'stopped') {
-          const notice = liveNotice(value)!;
-          if (['network', 'source', 'timeout'].includes(value.reason ?? '')) {
-            connectionFailure(notice);
-          } else {
-            failedAttempt.current = attempt;
-            void closeStream.current?.();
-            setResult({
-              attempt,
-              notice,
-              retryOnPublicFrom:
-                value.reason === 'status-unknown' ? publicGeneration.current : undefined,
-            });
-          }
-          return { status: 'stop' };
-        }
-        setProgress({ attempt, value });
-      } catch (cause) {
-        if (signal.aborted) return;
-        if (cause instanceof ApiError && cause.status === 401) {
-          latest.current.onUnauthorized();
-          return { status: 'stop' };
-        }
-        throw cause;
-      }
-      return undefined;
-    },
+  useMonitorProgress(
+    subject.id,
+    attempt,
     admittedAttempt === attempt && (!current || 'source' in current),
-    `${subject.id}:${attempt}`,
+    (value) => {
+      if (current && 'source' in current && value.phase === 'stopped') {
+        const notice = liveNotice(value)!;
+        if (['network', 'source', 'timeout'].includes(value.reason ?? '')) {
+          connectionFailure(notice);
+        } else {
+          failedAttempt.current = attempt;
+          void closeStream.current?.();
+          setResult({
+            attempt,
+            notice,
+            retryOnPublicFrom:
+              value.reason === 'status-unknown' ? publicGeneration.current : undefined,
+          });
+        }
+      } else if (update?.phase !== value.phase || update.reason !== value.reason) {
+        setProgress({ attempt, value });
+      }
+    },
   );
 
   if (current && 'source' in current)

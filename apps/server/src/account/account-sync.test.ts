@@ -251,11 +251,10 @@ describe('account roster reconciliation', () => {
     expect(f.provider.importList).toHaveBeenCalledTimes(3);
   });
 
-  it('warms new and changed image sources on roster heartbeats and reconciles all on profile refresh', async () => {
+  it('persists changed image sources on the roster heartbeat for later image requests', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(2_000_000_000_000);
-    const f = fixture(),
-      onImported = vi.fn();
+    const f = fixture();
     const profile = { username: 'fixture-account', followingCount: 2, avatarSourceUrl: null };
     let rows = [42, 43].map((providerId) => ({
       id: `stripchat:${providerId}`,
@@ -271,18 +270,20 @@ describe('account roster reconciliation', () => {
     };
     const service = await createAccountSync({
       ...f,
-      onImported,
+
       provider: { ...f.provider, importAccount },
     });
     cleanups.push(service);
     await service.configure({ cookiesText: 'fixture' });
     await vi.advanceTimersByTimeAsync(5000);
-    expect(onImported.mock.calls).toEqual([[['stripchat:42', 'stripchat:43']]]);
+    expect(f.following().map((row) => row.avatarSourceUrl)).toEqual(
+      rows.map((row) => row.avatarSourceUrl),
+    );
     rows = [rows[0], { ...rows[1], avatarSourceUrl: rows[1].avatarSourceUrl + '-new' }];
     await vi.advanceTimersByTimeAsync(5000);
-    expect(onImported).toHaveBeenLastCalledWith(['stripchat:43']);
+    expect(f.following()[1].avatarSourceUrl).toBe(rows[1].avatarSourceUrl);
     await service.refresh();
-    expect(onImported).toHaveBeenLastCalledWith(['stripchat:42', 'stripchat:43']);
+    expect(service.status()).toMatchObject({ connected: true, running: false });
   });
 
   it('keeps the bound roster if an ordinary refresh reports a different owner', async () => {
@@ -699,36 +700,7 @@ describe('persistent account synchronization', () => {
       unsubscribe?.();
     }
   });
-  it('acknowledges a persisted account before photographic covers finish in the background', async () => {
-    const f = fixture();
-    let complete!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      complete = resolve;
-    });
-    const onImported = vi.fn(() => ready);
-    const service = await createAccountSync({ ...f, onImported });
-    cleanups.push(service);
-    const work = service.configure({
-      cookiesText: 'synthetic-cookie',
-    });
-    try {
-      await vi.waitFor(() => expect(onImported).toHaveBeenCalledWith(['stripchat:42']));
-      expect(service.status().running).toBe(false);
-      expect(service.status()).toMatchObject({ connected: true, warmingCovers: true });
-      expect((await work).status.running).toBe(false);
-      f.provider.importList.mockResolvedValueOnce([
-        { id: 'stripchat:42', providerId: 42, handle: 'Synthetic' },
-        { id: 'stripchat:84', providerId: 84, handle: 'New' },
-      ]);
-      await service.refresh();
-      expect(onImported).toHaveBeenNthCalledWith(2, ['stripchat:42', 'stripchat:84']);
-      complete();
-      expect((await work).status.running).toBe(false);
-    } finally {
-      complete();
-      await work;
-    }
-  });
+
   it('validates and prepares before private acceptance and schedules one refresh per shared clock interval', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(2000000000000);

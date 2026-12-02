@@ -114,7 +114,7 @@ describe.skipIf(process.env.STV_TEST_POSTGRES !== '1')('PostgreSQL archive store
       },
     ]);
     expect(await personal.protectedCoverage('stripchat:1', 0, 120000, 5, 'one')).toEqual([
-      { fromMs: 48000, toMs: 72000 },
+      { fromMs: 59500, toMs: 61000 },
     ]);
     expect((await personal.readUnits('stripchat:1', ['a'])).favorites).toHaveLength(1);
     await db.transaction(() => units.retireSegments([{ id: 'a', visible: true }]));

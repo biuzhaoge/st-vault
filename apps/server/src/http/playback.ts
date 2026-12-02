@@ -6,6 +6,7 @@ import type { SyncClock } from '../runtime/sync-clock.js';
 import { recordingRange } from './recording-range.js';
 import { waitUnitTail } from './unit-tail.js';
 import { archiveWindows } from '../archive/calendar-window.js';
+import { clientUrl, requestClient } from './client-id.js';
 
 interface PlaybackSession {
   owner: string;
@@ -137,7 +138,7 @@ export function registerPlayback(app: FastifyInstance, options: PlaybackOptions)
       reply.raw.once('finish', () => reply.raw.removeListener('close', abandoned));
       return {
         sessionId,
-        manifestUrl: `/api/playback/${sessionId}/manifest.m3u8`,
+        manifestUrl: clientUrl(`/api/playback/${sessionId}/manifest.m3u8`, requestClient(request)),
         requestedAtMs: targetUtcMs,
         actualAtMs,
         seekOffsetSeconds: (actualAtMs - segment.wallStartMs) / 1000,
@@ -214,6 +215,7 @@ export function registerPlayback(app: FastifyInstance, options: PlaybackOptions)
     ];
     let previous: Segment | undefined;
     let init: string | null = null;
+    const client = requestClient(request);
     for (const segment of session.segments) {
       const gap =
         previous?.wallEndMs != null &&
@@ -228,12 +230,12 @@ export function registerPlayback(app: FastifyInstance, options: PlaybackOptions)
       )
         lines.push('#EXT-X-DISCONTINUITY');
       if (segment.initObjectId && segment.initObjectId !== init) {
-        lines.push(`#EXT-X-MAP:URI="/api/media/${segment.initObjectId}"`);
+        lines.push(`#EXT-X-MAP:URI="${clientUrl(`/api/media/${segment.initObjectId}`, client)}"`);
         init = segment.initObjectId;
       }
       lines.push(
         `#EXTINF:${segment.durationSeconds.toFixed(3)},`,
-        `/api/media/${segment.mediaObjectId}`,
+        clientUrl(`/api/media/${segment.mediaObjectId}`, client),
       );
       previous = segment;
     }

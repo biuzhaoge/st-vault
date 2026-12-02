@@ -1,5 +1,5 @@
 import { mkdtemp, rm, readFile, mkdir, symlink, readdir } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -855,7 +855,8 @@ describe('server integration boundaries', () => {
         headers: { ...site, cookie: String(login.headers['set-cookie']).split(';')[0] },
       });
       expect(logout.statusCode).toBe(200);
-      for (const cookie of [logout.headers['set-cookie']!].flat()) expectCookie(cookie);
+      // An out-of-order logout response must never clear a subsequent successful login.
+      expect(logout.headers['set-cookie']).toBeUndefined();
       expect(
         (await app.inject({ method: 'POST', url: '/api/setup/session', payload: {} })).statusCode,
       ).toBe(409);
@@ -1680,16 +1681,9 @@ describe('server integration boundaries', () => {
   it('shares favorites and a stable administrator identity across logins', async () => {
     const { app, archive, cookie } = await fixture();
     await archive.upsertSubjects([{ id: 'stripchat:42', providerId: 42, handle: 'Fixture' }]);
-    const second = await app.inject({
-      method: 'POST',
-      url: '/api/login',
-      payload: { pin: '012345' },
-    });
-    const secondCookie = String(second.headers['set-cookie']).split(';')[0];
     const get = async (owner: string) =>
       (await app.inject({ url: '/api/session', headers: { cookie: owner } })).json<SessionInfo>();
     const identity = await get(cookie);
-    expect((await get(secondCookie)).userId).toBe(identity.userId);
     expect(identity.userId).toMatch(/^[a-f0-9-]{36}$/);
     expect((await app.inject('/api/session')).json<SessionInfo>().userId).toBeUndefined();
     expect(
@@ -1727,6 +1721,14 @@ describe('server integration boundaries', () => {
       })
     ).json<{ favorites: { id: string }[] }>().favorites[0];
     const query = '/api/me/favorites?subjectId=stripchat:42&from=60000&to=120000';
+    const second = await app.inject({
+      method: 'POST',
+      url: '/api/login',
+      payload: { pin: '012345' },
+    });
+    const secondCookie = String(second.headers['set-cookie']).split(';')[0];
+    expect((await get(secondCookie)).userId).toBe(identity.userId);
+    expect((await get(cookie)).authenticated).toBe(false);
     const data = (
       await app.inject({ url: query, headers: { cookie: secondCookie } })
     ).json<PersonalTimeline>();
@@ -1736,7 +1738,7 @@ describe('server integration boundaries', () => {
       (
         await app.inject({
           url: '/api/me/favorites?subjectId=stripchat:42&from=9007199254740992&to=9007199254740994',
-          headers: { cookie },
+          headers: { cookie: secondCookie },
         })
       ).statusCode,
     ).toBe(400);
@@ -1779,6 +1781,185 @@ describe('server integration boundaries', () => {
       ).statusCode,
     ).toBe(404);
   });
+  it('admits one tab per cookie and rejects stale actions without clearing the winner’s cookie', async () => {
+    const { app, cookie } = await fixture();
+    const first = randomUUID(),
+      next = randomUUID();
+    const headers = (id: string) => ({ cookie, 'x-stv-client': id });
+    const claim = (id: string) =>
+      app.inject({ method: 'POST', url: '/api/session/claim', headers: headers(id) });
+    expect((await claim(first)).json<SessionInfo>().authenticated).toBe(true);
+    expect((await claim(first)).statusCode).toBe(200);
+    expect((await claim(next)).json<SessionInfo>().authenticated).toBe(true);
+    expect((await app.inject({ url: '/api/subjects', headers: { cookie } })).statusCode).toBe(401);
+    expect(
+      (await app.inject({ url: '/api/session', headers: headers(first) })).json(),
+    ).toMatchObject({ error: 'session_replaced' });
+    expect(
+      (await app.inject({ url: '/api/sync?stvClient=' + first, headers: { cookie } })).statusCode,
+    ).toBe(401);
+    expect(
+      (await app.inject({ url: '/api/subjects?stvClient=' + next, headers: { cookie } }))
+        .statusCode,
+    ).toBe(200);
+    expect((await claim(first)).statusCode).toBe(401);
+    const stale = await app.inject({ method: 'POST', url: '/api/logout', headers: headers(first) });
+    expect(stale.statusCode).toBe(401);
+    expect(stale.headers['set-cookie']).toBeUndefined();
+    expect(
+      (await app.inject({ url: '/api/session', headers: headers(next) })).json<SessionInfo>()
+        .authenticated,
+    ).toBe(true);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/login',
+      headers: { 'x-stv-client': first },
+      payload: { pin: '012345' },
+    });
+    expect(login.statusCode).toBe(200);
+    expect((await app.inject({ url: '/api/subjects', headers: headers(next) })).statusCode).toBe(
+      401,
+    );
+    const newCookie = String(login.headers['set-cookie']).split(';')[0];
+    expect(
+      (
+        await app.inject({
+          url: '/api/subjects',
+          headers: { cookie: newCookie, 'x-stv-client': first },
+        })
+      ).statusCode,
+    ).toBe(200);
+  });
+  it('rechecks ownership before a delayed request can change a recording policy', async () => {
+    const { app, cookie, archive } = await fixture();
+    await archive.upsertSubjects([{ id: 'stripchat:42', providerId: 42, handle: 'Fixture' }]);
+    const setPolicy = vi.spyOn(archive, 'setPolicy');
+    let started!: () => void, resume!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    app.addHook('preValidation', async (request) => {
+      if (request.method === 'PATCH') {
+        started();
+        await release;
+      }
+    });
+    const headers = { cookie, 'x-stv-client': randomUUID() };
+    await app.inject({ method: 'POST', url: '/api/session/claim', headers });
+    const pending = app
+      .inject({
+        method: 'PATCH',
+        url: '/api/subjects/stripchat:42/policy',
+        headers,
+        payload: { autoRecord: true },
+      })
+      .then((response) => response);
+    try {
+      await entered;
+      await app.inject({
+        method: 'POST',
+        url: '/api/session/claim',
+        headers: { cookie, 'x-stv-client': randomUUID() },
+      });
+      resume();
+      expect((await pending).statusCode).toBe(401);
+      expect(setPolicy).not.toHaveBeenCalled();
+    } finally {
+      resume();
+    }
+  });
+  it('propagates the owner into native archive manifests, init maps and bytes and closes old admissions', async () => {
+    const { app, cookie, archive, supervisor } = await fixture();
+    await archive.upsertSubjects([{ id: 'stripchat:42', providerId: 42, handle: 'Fixture' }]);
+    await archive.commit({
+      subjectId: 'stripchat:42',
+      sourceEpoch: 'native',
+      sourceSequence: '1',
+      init: Buffer.from('init'),
+      bytes: Buffer.from('sample'),
+      durationSeconds: 2,
+      wallStartMs: 10000,
+      timeBasis: 'source-pdt',
+      uncertaintyMs: null,
+      discontinuity: false,
+    });
+    const client = randomUUID(),
+      next = randomUUID();
+    const headers = { cookie, 'x-stv-client': client };
+    await app.inject({ method: 'POST', url: '/api/session/claim', headers });
+    const playback = await app.inject({
+      method: 'POST',
+      url: '/api/playback',
+      headers,
+      payload: { subjectId: 'stripchat:42', targetUtcMs: 11000 },
+    });
+    const manifest = playback.json<{ manifestUrl: string }>().manifestUrl;
+    expect(manifest).toContain('stvClient=' + client);
+    const response = await app.inject({ url: manifest, headers: { cookie } });
+    const urls = response.payload.match(/\/api\/media\/[^"\s]+/g)!;
+    expect(urls).toHaveLength(2);
+    for (const url of urls)
+      expect((await app.inject({ url, headers: { cookie } })).statusCode).toBe(200);
+    await app.inject({
+      method: 'POST',
+      url: '/api/session/claim',
+      headers: { cookie, 'x-stv-client': next },
+    });
+    expect((await app.inject({ url: urls[1], headers: { cookie } })).statusCode).toBe(401);
+    expect(
+      (await app.inject({ url: manifest.replace(client, next), headers: { cookie } })).statusCode,
+    ).toBe(404);
+    expect(supervisor.close).not.toHaveBeenCalled();
+  });
+  it('pushes takeover over a real SSE connection and cancels only the old foreground image request', async () => {
+    let started!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const previews: PreviewsPort = {
+      cover: (_id, signal) =>
+        new Promise((_resolve, reject) => {
+          started();
+          signal!.addEventListener('abort', () => reject(new PreviewError('preview_cancelled')), {
+            once: true,
+          });
+        }),
+      snapshot: vi.fn(),
+      snapshotPoint: vi.fn(),
+      close: vi.fn(() => Promise.resolve()),
+    };
+    const { app, cookie, supervisor } = await fixture(previews);
+    const first = randomUUID(),
+      next = randomUUID();
+    const claim = (client: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/session/claim',
+        headers: { cookie, 'x-stv-client': client },
+      });
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    await claim(first);
+    const events = await fetch(`${origin}/api/sync?stvClient=${first}`, {
+      headers: { cookie },
+      signal: AbortSignal.timeout(8000),
+    });
+    expect(events.status).toBe(200);
+    const image = app
+      .inject({
+        url: '/api/subjects/stripchat:42/cover.jpg?stvClient=' + first,
+        headers: { cookie },
+      })
+      .then((response) => response);
+    await entered;
+    expect((await claim(next)).statusCode).toBe(200);
+    expect(await events.text()).toContain('event: session-ended');
+    expect((await image).json()).toEqual({ error: 'preview_cancelled' });
+    expect(previews.close).not.toHaveBeenCalled();
+    expect(supervisor.close).not.toHaveBeenCalled();
+  });
   it('revokes live resources on logout even when browser cleanup cannot authenticate afterward', async () => {
     const live: LiveProxy = {
       reserve: vi.fn(),
@@ -1795,7 +1976,10 @@ describe('server integration boundaries', () => {
         .statusCode,
     ).toBe(200);
     expect(live.destroyOwner).toHaveBeenCalledOnce();
-    expect(live.destroyOwner).toHaveBeenCalledWith(f.cookie.slice(f.cookie.indexOf('=') + 1));
+    const token = f.cookie.slice(f.cookie.indexOf('=') + 1);
+    expect(live.destroyOwner).toHaveBeenCalledWith(
+      createHash('sha256').update(token).digest('hex'),
+    );
     expect(
       (
         await f.app.inject({
@@ -2723,6 +2907,7 @@ it('keeps the status endpoint useful when an observer fails without leaking its 
     expect(body.deletionJobs).toBeNull();
     for (const id of [
       'archive-index',
+      'timeline-index-migration',
       'favorite-materialization',
       'library-checkpoint',
       'orphan-sweep',
@@ -2750,6 +2935,97 @@ it('keeps the status endpoint useful when an observer fails without leaking its 
   } finally {
     observer.mockRestore();
     deletion.mockRestore();
+  }
+});
+
+it('serves workbench health without inspecting closed-panel tasks', async () => {
+  const { app, archive, cookie } = await fixture();
+  const observer = vi.spyOn(archive, 'backgroundTasks');
+  try {
+    const summary = await app.inject({
+      url: '/api/system',
+      headers: { cookie, 'x-stv-system-view': 'summary' },
+    });
+    expect(summary.statusCode).toBe(200);
+    expect(summary.json()).toHaveProperty('settings.pollMs');
+    expect(summary.json()).toHaveProperty('deletionJobs', []);
+    expect(observer).not.toHaveBeenCalled();
+    const details = await app.inject({ url: '/api/system', headers: { cookie } });
+    expect(details.statusCode).toBe(200);
+    expect(observer).toHaveBeenCalledOnce();
+  } finally {
+    observer.mockRestore();
+  }
+});
+
+it('publishes one committed revision for each favorite write path, excluding stale, empty, and read-only requests', async () => {
+  const create = syncModule.createSyncHub;
+  const notifyFavorites = vi.fn();
+  const hub = vi.spyOn(syncModule, 'createSyncHub').mockImplementation((options) => ({
+    ...create(options),
+    notifyFavorites,
+  }));
+  try {
+    const { app, archive, cookie } = await fixture();
+    const subjectId = 'stripchat:42';
+    const base = `/api/subjects/${subjectId}`;
+    const headers = { cookie };
+    await archive.upsertSubjects([{ id: subjectId, providerId: 42, handle: 'Favorite' }]);
+    const { id } = await archive.commit({
+      subjectId,
+      sourceEpoch: 'favorite-notice',
+      sourceSequence: '1',
+      init: null,
+      bytes: new Uint8Array([1]),
+      durationSeconds: 2,
+      wallStartMs: 65000,
+      timeBasis: 'source-pdt',
+      uncertaintyMs: null,
+      discontinuity: false,
+    });
+    const post = (path: string, payload: object) =>
+      app.inject({ method: 'POST', url: base + path, headers, payload });
+    const write = { unitIds: [id], liked: true, revision: await archive.personalRevision() };
+    const saved = await post('/unit-favorites', write);
+    expect(saved.statusCode).toBe(200);
+    const first = saved.json<PersonalTimeline>().revision;
+    expect(notifyFavorites.mock.calls).toEqual([
+      [{ subjectId, previousRevision: write.revision, revision: first }],
+    ]);
+    expect((await post('/unit-favorites', write)).statusCode).toBe(409);
+    expect((await post('/unit-favorites/query', { unitIds: [id] })).statusCode).toBe(200);
+    const selection = async (fromMs: number, toMs: number) =>
+      (await post('/media-selection', { fromMs, toMs, mode: 'all' })).json<{ id: string }>().id;
+    const apply = async (from: number, to: number) =>
+      post(`/media-selection/${await selection(from, to)}/favorites`, {
+        liked: true,
+        revision: first,
+      });
+    expect((await apply(120000, 180000)).statusCode).toBe(200);
+    expect(
+      (await app.inject({ method: 'DELETE', url: '/api/me/favorites/' + randomUUID(), headers }))
+        .statusCode,
+    ).toBe(204);
+    expect(notifyFavorites).toHaveBeenCalledTimes(1);
+    const batch = await apply(60000, 120000);
+    expect(batch.statusCode).toBe(200);
+    const second = batch.json<{ revision: number }>().revision;
+    expect(notifyFavorites).toHaveBeenLastCalledWith({
+      subjectId,
+      previousRevision: first,
+      revision: second,
+    });
+    expect(
+      (await app.inject({ method: 'DELETE', url: '/api/me/favorites/' + id, headers })).statusCode,
+    ).toBe(204);
+    expect(notifyFavorites).toHaveBeenCalledTimes(3);
+    expect(notifyFavorites).toHaveBeenLastCalledWith({
+      subjectId,
+      previousRevision: second,
+      revision: second + 1,
+    });
+  } finally {
+    hub.mockRestore();
   }
 });
 
@@ -2794,7 +3070,9 @@ it('uses lightweight directory state and counters for synchronization pulses', a
       expect(seen.statusCode).toBe(200);
       expect(seen.json()).toEqual({ changed });
     }
-    expect(notify).toHaveBeenCalledExactlyOnceWith('seen');
+    expect(notify).toHaveBeenCalledExactlyOnceWith('seen', {
+      timelineSubjectIds: ['stripchat:42'],
+    });
     expect(invalidate).not.toHaveBeenCalled();
   } finally {
     hub.mockRestore();

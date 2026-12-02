@@ -91,6 +91,15 @@ try {
   await clickChrome('退出全屏');
   await page.waitForFunction(() => !document.fullscreenElement);
   await verify(false);
+  await clickChrome('全屏播放');
+  await page.waitForFunction(() => !!document.fullscreenElement);
+  await page.locator('.review-toggle').focus();
+  await page.evaluate(() => document.exitFullscreen());
+  await page.waitForFunction(() => document.activeElement?.matches('.fullscreen-button'));
+  await page.keyboard.press('Shift+Tab');
+  await page.waitForFunction(() =>
+    document.querySelector('.player-bottom')?.contains(document.activeElement),
+  );
   console.log(
     'Fullscreen chrome fits beside the sidebar; collapse and normal layout restore full width.',
   );

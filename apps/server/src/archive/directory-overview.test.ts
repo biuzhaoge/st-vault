@@ -122,7 +122,7 @@ describe('bounded directory display', () => {
     expect(row.pendingRanges).toBeUndefined();
   });
   it('distinguishes known empty and cold portions of a clipped coarse patch', () => {
-    const stepMs = 7200000,
+    const stepMs = 3600000,
       from = stepMs - 37,
       to = stepMs + 32;
     const patch = buildDirectoryOverview(

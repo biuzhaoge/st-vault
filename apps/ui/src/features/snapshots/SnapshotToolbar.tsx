@@ -5,6 +5,7 @@ import { ProgressRing } from '../../shared/ui/ProgressRing';
 import { SnapshotToolbarSurface } from './SnapshotToolbarSurface';
 
 export interface SnapshotToolbarProps {
+  keyHintId?: string;
   total: number;
   pageIndex: number;
   pages: number;
@@ -28,6 +29,11 @@ export function SnapshotToolbar(props: SnapshotToolbarProps): JSX.Element {
   const status = props.status;
   return (
     <SnapshotToolbarSurface selecting={!!selection} busy={props.busy} label={tr('截图工具')}>
+      {props.keyHintId && (
+        <span id={props.keyHintId} className="snapshot-key-hint">
+          {tr('F 切换喜欢 · Shift+空格 选择 · Enter 播放或应用选择 · Esc 取消')}
+        </span>
+      )}
       <span
         className="snapshot-total"
         style={{

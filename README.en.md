@@ -25,7 +25,7 @@ Screenshots use synthetic test data.
 
 ![Site selection and the Cookies field in the Account panel](docs/assets/screenshots/account.png)
 
-**Watch multiple live rooms.** Open **Monitor wall** in the broadcaster list toolbar. Public rooms play muted, private rooms show their covers, and each tile keeps the username in the upper-left corner. The grid rearranges as broadcasters come and go. The wall shares live viewing slots with the regular player. Waiting tiles start when a slot opens. The floating return button takes you back to your previous playback position.
+**Watch multiple live rooms.** Open **Monitor wall** in the broadcaster list toolbar. Public rooms play muted, private rooms show their covers, and each tile keeps the username in the upper-left corner. The grid rearranges as broadcasters come and go. Every public room connects in turn, and connected rooms keep playing together. The floating return button takes you back to your previous playback position.
 
 **Manage follows and archived recordings.** Combine the online, offline and archived filters. Click a broadcaster’s row number to toggle automatic recording. The unfollow button beneath it removes the follow on Stripchat. Once the site confirms the change, broadcasters with footage move to the archive for replay. If there is no footage, local records are cleared after pending cleanup finishes. Archived covers show the reason. Region-restricted broadcasters whose status cannot be checked stay followed and keep their local records, even without footage.
 
@@ -37,15 +37,17 @@ Screenshots use synthetic test data.
 
 **Skip dates without recordings.** Dates follow the deployment time zone. Today stays visible even before its first recording. A past date stays visible if any broadcaster has footage. Empty past dates are skipped so neighboring recorded dates touch. Selection and playback keep the original recording timestamps.
 
-To select a range with the keyboard, focus a broadcaster's recording timeline and press Enter to start with the visible interval. Tab between the start and end handles. Arrow keys move a handle by one second, Shift + Arrow by one minute, and Page Up or Page Down by one hour. Press Enter to replay the footage in that interval, or Escape to cancel.
+A light tint and two edge lines mark the selected range. When the ends are close together, drag the upper mark to adjust the start or the lower mark to adjust the end.
+
+To select a range with the keyboard, focus a broadcaster's recording timeline and press Enter to start with the visible interval. Tab between the start and end handles. Arrow keys move a handle by one second, Shift + Arrow by one minute, and Page Up or Page Down by one hour. Press Enter to replay the footage in that interval, or Escape to cancel. During replay, a thin marker on the connected row shows the current position. Screen readers can read the local date and time from the playback slider.
 
 ![Recording playback and current playback position](docs/assets/screenshots/playback.png)
 
 **Play and favorite screenshots.** Click once and the thumbnail shrinks slightly, then springs back as playback jumps to that position. Click the same thumbnail again during the rebound and it settles with a small wobble. The pink heart in the upper-left corner toggles and the playhead stays in place. The current thumbnail has a mint play symbol in the center and a soft gradient along the bottom. Press Enter on a focused thumbnail to jump immediately. Favoriting protects the entire recording unit from retention cleanup.
 
-Drag from a thumbnail to select a range. On a touchscreen, press and hold before dragging. Pink outlines mark the thumbnails between the starting point and the pointer, and the toolbar shows the selection count. Hold at the top or bottom edge to continue onto another page. Drag back to shrink the range. Release to flip each selected thumbnail's favorite status. Press Escape to cancel the drag. With keyboard focus on a thumbnail, press F to toggle its favorite or select it with Shift + Space and commit with Enter.
+Drag from a thumbnail to select a range. On a touchscreen, press and hold before dragging. Pink outlines mark the thumbnails between the starting point and the pointer, and the toolbar shows the selection count. Once favorite status is available, each selected thumbnail previews the result in its upper-right corner: plus adds a favorite and minus removes one. Hold at the top or bottom edge to continue onto another page. Drag back to shrink the range. Release to flip each selected thumbnail's favorite status. Press Escape to cancel the drag. Focusing a thumbnail with the keyboard reveals its shortcuts. Press F to toggle its favorite or select it with Shift + Space and commit with Enter.
 
-Outside selection mode, “Unlike all” and “Delete unliked” apply to the entire current time range, including other pages. Progress appears in the status panel. Refreshing or closing the browser does not cancel accepted deletion jobs.
+Outside selection mode, “Unlike all” and “Delete unliked” apply to the entire current time range, including other pages. On confirmation, known unliked recordings disappear from the timeline. Unverified coverage on other pages turns light gray and known favorites stay pink. Once the server accepts the job, the timeline shows the remaining recordings. Disk cleanup continues after the browser closes. You can follow its progress in the status panel.
 
 ![Fullscreen playback with the screenshot management sidebar](docs/assets/screenshots/fullscreen.png)
 
@@ -94,7 +96,7 @@ Open `http://NAS-address:10002` after starting, or <http://127.0.0.1:10002> on t
 
 - **Port.** If the port is in use, change the left side of `10002:10002`, for example to `10003:10002`.
 - **Storage.** `data` holds settings, credentials, and the `postgres` database directory. `media` holds recordings and the portable library. Edit their host paths as needed. PostgreSQL requires a local filesystem. On Windows Docker Desktop, place `data` on the WSL Linux filesystem or mount a local Docker volume at `/data/postgres` as described in the [storage guide](docs/CONTRIBUTING.en.md#postgresql-storage).
-- **Time zone and version.** The default time zone is `Asia/Shanghai`. To change it, add `TZ: America/New_York` under Compose `environment` or pass `-e TZ=America/New_York` to Docker. Replace `latest` with `0.3.5` to pin this release.
+- **Time zone and version.** The default time zone is `Asia/Shanghai`. To change it, add `TZ: America/New_York` under Compose `environment` or pass `-e TZ=America/New_York` to Docker. Replace `latest` with `0.3.6` to pin this release.
 - **Empty-date cleanup.** By default, the archive clears broadcaster status history, historical events, recording coverage summaries, and completed program runs wholly inside the skipped period. Set `STV_CLEAN_EMPTY_DAYS=0` to retain this history while still skipping empty dates on the timeline.
 - **Use an existing reverse proxy.** Join the app and proxy to the same Docker network. Point the proxy at the app's network name or alias on port `10002`. Omit `ports` if all access goes through the proxy.
 
@@ -110,7 +112,11 @@ Public live rooms refresh their covers from broadcast snapshots. The current ima
 
 The desktop history panel shows around 20 events. A scheduled sync failure appears inline. Three consecutive failed rounds raise a toolbar alert, which clears after the next successful sync.
 
-Select **Monitor wall** in the list toolbar to see online broadcasters together. The grid uses the space below the main header. Live tiles are muted and keep the username visible in the upper-left corner. Private rooms show their cover and status. The grid follows the online list order, adding and removing tiles and adjusting rows and columns as the list changes. Effective container CPU determines the shared viewing budget of 2–8 streams per user and 2–12 overall. A four-core container has four slots. Other rooms show their covers while they wait. Recording runs independently. Connection failures retry automatically up to three times. The floating **Back to workspace** button restores the previous playing position.
+Opening or duplicating a tab in an unlocked browser transfers the workbench to that tab. Another browser or device takes over after a successful PIN login. The new tab opens the default workbench. The previous tab stops playback and shows that it is offline. Refreshing the active tab can restore its own view. Automatic recording, screenshots and accepted deletions continue across the switch.
+
+Select **Monitor wall** in the list toolbar to see online broadcasters together. The grid uses the space below the main header. Live tiles are muted and keep the username visible in the upper-left corner. Private rooms show their cover and status. The grid follows the online list order, adding and removing tiles and adjusting rows and columns as the list changes. All public rooms connect and keep playing together. Smooth playback depends on the viewing device’s decoder capacity, network bandwidth and stream availability. Connection failures retry automatically up to three times. The floating **Back to workspace** button restores the previous playing position.
+
+**How many streams are being recorded?** Open **Status → Recording** to see the count of active recordings with at least one saved segment. Each broadcaster with auto-recording enabled and a confirmed public stream records independently, including after you leave the monitor wall or switch devices. CPU core count sets no recording channel limit. Sustained throughput depends on the sources, network, available memory, disk speed and free space.
 
 New and returning broadcasters appear immediately after a following-list sync. If a followed broadcaster is missing from both lists, the app checks their account and follow status with the signed-in account in the same sync. Broadcasters confirmed as followed stay if the site reports no explicit restriction. Confirmed unfollows, regional restrictions, or disabled or deleted accounts can be archived in that sync. The named broadcaster's room page provides the disabled-account notice. Failed or inconclusive checks preserve the existing state, and **Status → Following sync** shows how many checks remain unresolved. Disconnecting an account manually still archives its followed broadcasters.
 
@@ -148,7 +154,7 @@ Stop the container before backing up all of `data` (including `postgres`), `medi
 - Account access uses cookies exported from your browser; status and media retrieval are anonymous.
 - Replay requires locally saved media. Network issues, missing upstream segments and resource constraints can leave gaps that cannot be reconstructed.
 - Recordings preserve the source without improving its quality. Screenshots use background software decoding and catch up when queued; there is no GPU dependency.
-- One administrator may use multiple clients. A library has one writer instance. Deletion is irreversible; keep backups.
+- One administrator can operate one active workbench tab at a time. A library has one writer instance. Deletion is irreversible; keep backups.
 
 [Architecture and storage](docs/architecture.en.md) · [API](docs/api.en.md) · [Maintenance guide](docs/CONTRIBUTING.en.md)
 

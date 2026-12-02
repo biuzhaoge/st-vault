@@ -1,3 +1,4 @@
+import { activeRequest } from './support/active-client.mjs';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { startFixture } from './support/fixture.mjs';
@@ -95,7 +96,9 @@ try {
   const job = await receipt.json();
   assert.equal(job.state, 'preparing');
   await preparing;
-  const duplicate = await context.request.post(
+  const duplicate = await activeRequest(
+    page,
+    'POST',
     `http://127.0.0.1:10085/api/subjects/${encodeURIComponent(fixture.info.subjectId)}/deletion-intents`,
     { data: body },
   );
@@ -114,14 +117,18 @@ try {
     'progress replaces existing status',
   );
   const jobs = await (
-    await context.request.get('http://127.0.0.1:10085/api/media-deletions')
+    await activeRequest(page, 'GET', 'http://127.0.0.1:10085/api/media-deletions')
   ).json();
   assert.equal(jobs.filter((entry) => entry.id === job.id).length, 1);
   assert.equal(jobs.find((entry) => entry.id === job.id).state, 'preparing');
   releasePrepare();
   await page.waitForFunction(
     async (id) => {
-      const jobs = await (await fetch('/api/media-deletions')).json();
+      const jobs = await (
+        await fetch('/api/media-deletions', {
+          headers: { 'x-stv-client': history.state.stvClient },
+        })
+      ).json();
       return jobs.find((entry) => entry.id === id)?.state === 'completed';
     },
     job.id,

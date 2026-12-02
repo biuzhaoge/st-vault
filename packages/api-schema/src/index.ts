@@ -123,15 +123,12 @@ export interface StatusHistoryBucket {
   toMs: number;
   durationsMs: Record<PublicStatus, number>;
 }
-export const DIRECTORY_BLOCK_MS = 12 * 3600000;
+export const DIRECTORY_BLOCK_MS = 86400000;
 export const MAX_DIRECTORY_BUCKETS = 180;
-export type DirectoryStepMs = 900000 | 3600000 | 7200000;
-export function directoryStepMs(visibleDurationMs: number): DirectoryStepMs {
-  return visibleDurationMs <= 86400000
-    ? 900000
-    : visibleDurationMs <= 3 * 86400000
-      ? 3600000
-      : 7200000;
+export type DirectoryStepMs = 900000 | 1800000 | 3600000;
+/** Calendar days visible after folded dates have been removed, independent of DST. */
+export function directoryStepMs(visibleDays: number): DirectoryStepMs {
+  return visibleDays <= 1 ? 900000 : visibleDays <= 3 ? 1800000 : 3600000;
 }
 export function dominantStatus(bucket: StatusHistoryBucket): PublicStatus {
   let best: PublicStatus = 'UNKNOWN';
@@ -297,9 +294,17 @@ export interface CoverageBucket {
   mediaFromMs?: number;
   mediaToMs?: number;
 }
+/** A complete, conservative unit footprint in this scope at one archive revision.
+ * An empty spans list proves there was no visible unit. Playback uses exact fragments. */
+export interface VisibleUnitRange extends MediaTimeRange {
+  revision: number;
+  spans: MediaTimeRange[];
+}
 export interface CoverageResponse {
   /** Opt-in protection mask during unliked deletion; absent on ordinary timeline reads. Never selection boundaries. */
   protectedSpans?: MediaTimeRange[];
+  /** Available on demand or while a directory tile catches up to a deletion. */
+  visibleUnitRanges?: VisibleUnitRange[];
   subjectId: string;
   fromMs: number;
   toMs: number;
@@ -527,7 +532,7 @@ export interface AccountSyncStatus {
   /** Account imports and anonymous profile/status queries share this locked origin. */
   origin?: string;
   stage?: 'validating' | 'syncing' | 'saving';
-  warmingCovers?: boolean;
+
   connected: boolean;
   running: boolean;
   needsReconnect: boolean;

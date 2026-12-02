@@ -282,6 +282,7 @@ it('observes background index and orphan work without creating new maintenance r
       'favorite-materialization',
       'library-checkpoint',
       'archive-index',
+      'timeline-index-migration',
       'orphan-sweep',
     ]);
     expect(first.find((task) => task.id === 'archive-index')).toMatchObject({
@@ -290,6 +291,12 @@ it('observes background index and orphan work without creating new maintenance r
       error: null,
     });
     expect(second.find((task) => task.id === 'archive-index')?.processed).toBe(0);
+    expect(second.find((task) => task.id === 'timeline-index-migration')).toMatchObject({
+      state: 'idle',
+      processed: 0,
+      total: 0,
+      pending: 0,
+    });
     expect(JSON.stringify(second)).not.toContain(root);
   } finally {
     await archive.close();
