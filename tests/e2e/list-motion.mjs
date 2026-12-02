@@ -54,13 +54,21 @@ try {
     page.evaluate(() =>
       window.dispatchEvent(new CustomEvent('stv-sync', { detail: ['subjects'] })),
     );
-  const freeze = () =>
-    page.waitForFunction(() => {
-      if (!document.querySelector('[data-row-motion="true"]')) return false;
-      for (const animation of document.getAnimations())
-        if (animation.id.startsWith('directory-')) animation.pause();
-      return true;
+  const refreshAndFreeze = async () => {
+    await page.evaluate(() => {
+      const onMotion = () => {
+        if (!document.querySelector('[data-row-motion="true"]')) return;
+        for (const animation of document.getAnimations())
+          if (animation.id.startsWith('directory-')) animation.pause();
+        document.removeEventListener('stv-row-motion', onMotion);
+      };
+      document.addEventListener('stv-row-motion', onMotion);
+      window.dispatchEvent(new CustomEvent('stv-sync', { detail: ['subjects'] }));
     });
+    await page.waitForFunction(() =>
+      document.getAnimations().some((a) => a.id === 'directory-row' && a.playState === 'paused'),
+    );
+  };
   const finish = async () => {
     await page.evaluate(() => {
       for (const animation of document.getAnimations())
@@ -74,7 +82,6 @@ try {
   await page.locator('.track-row').first().waitFor();
   await page.locator('.track-row svg.track-clip').first().waitFor();
   await page.locator('.track-row .subject-preview').first().click();
-  await page.waitForTimeout(450);
   const scroller = page.locator('.track-table-scroll');
   // Focusing the cover can scroll it clear of the sticky header. Establish the
   // exact top position that the following reorder is expected to preserve.
@@ -83,10 +90,12 @@ try {
     const node = document.querySelector('.track-table-scroll');
     return node?.scrollTop === 0 && node.dataset.scrolling === 'false';
   });
+  // Repositioning is itself a scroll. Let its motion-suppression interval
+  // finish before exercising the independent server-driven reorder.
+  await page.waitForTimeout(200);
   const first = order.shift();
   order.splice(25, 0, first);
-  await refresh();
-  await freeze();
+  await refreshAndFreeze();
   const motion = await page.evaluate(() => ({
     ghosts: document.querySelectorAll('.track-row-motion-ghost').length,
     mounted: document.querySelectorAll('.track-row').length,
@@ -116,8 +125,7 @@ try {
   // A second reorder starts from the moving pixels, not an obsolete row index.
   order.splice(25, 1);
   order.splice(2, 0, first);
-  await refresh();
-  await freeze();
+  await refreshAndFreeze();
   assert.ok(
     await page.evaluate(() => {
       const ids = [...document.querySelectorAll('linearGradient[id]')].map((node) => node.id);
@@ -155,8 +163,7 @@ try {
   });
   await page.waitForTimeout(200);
   removed = new Set(order.slice(0, 2));
-  await refresh();
-  await freeze();
+  await refreshAndFreeze();
   assert.ok((await page.locator('.track-row-motion-ghost').count()) >= 1);
   await finish();
   assert.deepEqual(errors, []);
