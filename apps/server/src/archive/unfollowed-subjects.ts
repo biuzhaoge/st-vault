@@ -10,11 +10,12 @@ export const blockedUnfollowPrefix = 'archive.blocked-unfollow.';
 export const verifiedUnfollowPrefix = 'archive.verified-unfollow.';
 
 const batchSize = 256;
-const liveSegments = `EXISTS(SELECT 1 FROM segments WHERE subject=s.id AND deleted=0)`;
-export const hasSubjectFootage = `(${liveSegments}
-  OR EXISTS(SELECT 1 FROM objects WHERE subject=s.id AND kind='fragment' AND deleted=0))`;
-const idle = `NOT ${liveSegments}
-  AND NOT EXISTS(SELECT 1 FROM objects WHERE subject=s.id AND (deleted=0 OR gc_done=0))
+// Scalar probes keep PostgreSQL on the individual subject, including for an empty archive.
+const liveSegment = '(SELECT 1 FROM segments WHERE subject=s.id AND deleted=0 LIMIT 1)';
+export const hasSubjectFootage = `(${liveSegment} IS NOT NULL
+  OR (SELECT 1 FROM objects WHERE subject=s.id AND kind='fragment' AND deleted=0 LIMIT 1) IS NOT NULL)`;
+const idle = `${liveSegment} IS NULL
+  AND (SELECT 1 FROM objects WHERE subject=s.id AND (deleted=0 OR gc_done=0) LIMIT 1) IS NULL
   AND NOT EXISTS(SELECT 1 FROM media_deletions WHERE subject=s.id AND state IN (${unfinishedDeletionStates}))
   AND NOT EXISTS(SELECT 1 FROM favorite_commands WHERE subject=s.id AND state='pending')`;
 const receiptRows = `FROM subjects s LEFT JOIN account_subjects a ON a.subject=s.id
@@ -26,6 +27,12 @@ const authorizedCleanup = `CASE WHEN a.following=0 AND ar.value='account_disable
   THEN 'account_disabled' WHEN a.following=0 AND ar.value IS NULL AND k.value='1' AND vu.value='accepted'
   THEN 'unfollowed' END`;
 type CleanupReason = 'unfollowed' | 'account_disabled';
+
+export const acceptedCleanupSql = `WITH eligible AS MATERIALIZED (
+    SELECT s.id,s.provider_id ${receiptRows}
+    WHERE s.provider_id>? AND (${authorizedCleanup}) IS NOT NULL
+  ) SELECT s.id,s.provider_id AS "providerId" FROM eligible s WHERE ${idle}
+  ORDER BY s.provider_id LIMIT ?`;
 
 const selections = 'SELECT id FROM media_selections WHERE subject=?';
 const units = 'SELECT id FROM recording_units WHERE subject=?';
@@ -120,11 +127,7 @@ export class UnfollowedSubjects {
     limit: number,
   ): Promise<{ id: string; providerId: number }[]> {
     return this.db
-      .prepare(
-        `SELECT s.id,s.provider_id AS "providerId" ${receiptRows}
-         WHERE s.provider_id>? AND (${authorizedCleanup}) IS NOT NULL AND ${idle}
-         ORDER BY s.provider_id LIMIT ?`,
-      )
+      .prepare(acceptedCleanupSql)
       .all<{ id: string; providerId: number }>(afterProviderId, limit);
   }
 

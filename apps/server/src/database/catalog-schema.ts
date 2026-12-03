@@ -41,6 +41,8 @@ export async function initializeBaseSchema(db: SqlDatabase, origin = Date.now())
     );
     CREATE INDEX IF NOT EXISTS object_init ON objects(subject,kind,hash,deleted);
     CREATE INDEX IF NOT EXISTS object_gc ON objects(subject,deleted,gc_done,id);
+    CREATE INDEX IF NOT EXISTS object_subject_remaining ON objects(subject,deleted,kind)
+      WHERE deleted=0 OR gc_done=0;
     ${liveObjectsIndexSql};
     CREATE TABLE IF NOT EXISTS segments (
       id TEXT PRIMARY KEY, subject TEXT NOT NULL, epoch TEXT NOT NULL, sequence TEXT NOT NULL,
@@ -54,6 +56,7 @@ export async function initializeBaseSchema(db: SqlDatabase, origin = Date.now())
     DROP INDEX IF EXISTS segment_start;
     DROP INDEX IF EXISTS segment_snapshot;
     CREATE INDEX IF NOT EXISTS segment_finish ON segments(subject,deleted,"end",id,start);
+    CREATE INDEX IF NOT EXISTS segment_subject_live ON segments(subject) WHERE deleted=0;
     CREATE INDEX IF NOT EXISTS segment_origin ON segments(subject,start,id,"end");
     CREATE INDEX IF NOT EXISTS segment_calendar_start ON segments(start,"end") WHERE deleted=0 AND start IS NOT NULL;
     CREATE INDEX IF NOT EXISTS segment_calendar_long ON segments("end",start) WHERE deleted=0 AND "end"-start>60000;

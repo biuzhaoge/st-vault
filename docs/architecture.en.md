@@ -55,6 +55,8 @@ A signed-in room response with the exact ID and `isGeoBanned` provides regional 
 
 Other missing or expired statuses retain the last known group. IDs awaiting a first status appear at the bottom of the offline filter, whose count only includes confirmed offline observations. The directory displays online, offline and archived groups. Online public rooms precede private rooms and each group sorts by current session start, newest first. Offline and archived rows sort by latest recording and then latest online time. New automatic recordings require verified current public status, an enabled policy and writable storage. The recording indicator starts after the first fragment commits. Active playback and capture can recover within the finite evidence lease, and confirmed private status revokes authorization immediately.
 
+Background cleanup first selects subjects with an accepted unfollow receipt for the current account, then checks their footage, outstanding storage objects, and unfinished commands. The directory and cleanup share per-subject media indexes that exclude fully reclaimed records. On the first startup with an existing catalog, PostgreSQL builds one index each on the segment and object tables. Build time depends on catalog size.
+
 ## Recording units and UI consistency
 
 The directory builds visible gaps before refreshing published tiles. Seen and favorite changes retain the published coverage while their markers refresh. When a visible gap shrinks, the client checks for the remainder sooner, even if other tiles in the row still need a refresh.
