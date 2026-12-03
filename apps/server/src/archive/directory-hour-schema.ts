@@ -137,6 +137,7 @@ export async function initializeDirectoryHourSchema(db: SqlDatabase): Promise<vo
         END IF;
       ELSIF TG_TABLE_NAME IN ('unit_seen_ranges','unit_favorites') THEN
         unit_id:=COALESCE(NEW.unit,OLD.unit);
+        soft:=true;
         SELECT subject,start,"end" INTO s,lo,hi FROM recording_units WHERE id=unit_id;
       ELSIF TG_TABLE_NAME='recording_units' THEN
         s:=COALESCE(NEW.subject,OLD.subject);
@@ -145,6 +146,7 @@ export async function initializeDirectoryHourSchema(db: SqlDatabase): Promise<vo
         visibility_change:=TG_OP='DELETE' OR (TG_OP='UPDATE' AND OLD.deleted<>NEW.deleted);
       ELSIF TG_TABLE_NAME='favorite_commands' THEN
         IF TG_OP='DELETE' AND OLD.state<>'pending' THEN RETURN NULL; END IF;
+        soft:=true;
         sel:=COALESCE(NEW.selection,OLD.selection); s:=COALESCE(NEW.subject,OLD.subject);
       ELSIF TG_TABLE_NAME='deletion_intents' THEN
         s:=NEW.subject; target:=NEW.payload::jsonb;
@@ -174,7 +176,7 @@ export async function initializeDirectoryHourSchema(db: SqlDatabase): Promise<vo
       IF sel IS NOT NULL THEN
         FOR span IN SELECT unnest(range_agg(int8range(u.start,u."end",'[)'))) FROM selection_units x
           JOIN recording_units u ON u.id=x.unit WHERE x.selection=sel LOOP
-          PERFORM directory_mark_tiles(s,lower(span),upper(span),false,false,visibility_change);
+          PERFORM directory_mark_tiles(s,lower(span),upper(span),soft,false,visibility_change);
         END LOOP;
       END IF;
       PERFORM directory_mark_tiles(s,lo,hi,soft,source,visibility_change);

@@ -5,12 +5,14 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { openArchive } from './index.js';
 import { openTestDatabase } from './postgres.test-support.js';
+import { initializeCatalogSchema } from '../database/catalog-schema.js';
 import { libraryIndexPath } from '../library/paths.js';
 import { startTestPostgres } from '../database/postgres.test-support.js';
 import type { TestPostgresServer } from '../database/postgres.test-support.js';
 import { beforeAll, afterAll } from 'vitest';
 import { deletionBatchSize, deletionPlanPageSize, DeletionStore } from './deletion-store.js';
 import { DeletionIntents } from './deletion-intents.js';
+import { PersonalStore } from './personal-store.js';
 import { MediaSelectionStore } from './media-selection-store.js';
 import { Metadata } from './metadata.js';
 import { RecordingUnitIndex } from './unit-index.js';
@@ -659,6 +661,86 @@ it('recovers an admitted intent after abrupt process exit before any preparation
     await rm(root, { recursive: true, force: true });
   }
 }, 20000);
+
+it('keeps a long unit visible to favorite coverage and direct range deletion at its trailing edge', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-range-overhang-'));
+  const archive = await openArchive({ root });
+  const subjectId = 'stripchat:42';
+  const db = await openTestDatabase(libraryIndexPath(root));
+  try {
+    await archive.upsertSubjects([{ id: subjectId, providerId: 42, handle: 'fixture' }]);
+    const unit = await archive.commit({
+      subjectId,
+      sourceEpoch: 'one',
+      sourceSequence: '1',
+      init: null,
+      bytes: Uint8Array.of(1),
+      durationSeconds: 1,
+      wallStartMs: 0,
+      timeBasis: 'source-pdt',
+      uncertaintyMs: 0,
+      discontinuity: false,
+    });
+    // Seed a legacy long final fragment without building an entire day's minute summaries.
+    await db.transaction(async () => {
+      await db.prepare('UPDATE segments SET start=59000,"end"=86459000 WHERE id=?').run(unit.id);
+      await db
+        .prepare('UPDATE recording_units SET last_start=59000,"end"=86459000 WHERE id=?')
+        .run(unit.id);
+      await db.prepare('INSERT INTO unit_favorites(unit,created) VALUES(?,0)').run(unit.id);
+    });
+    const from = 86430000,
+      to = from + 1000;
+    const spans = await new PersonalStore(db).favoriteCoverage(subjectId, from, to, 1);
+    const deleted = await archive.deleteRange(subjectId, from, to);
+    expect({ spans, deleted: deleted.deletedSegments }).toEqual({
+      spans: [{ fromMs: from, toMs: to }],
+      deleted: 1,
+    });
+  } finally {
+    await db.close();
+    await archive.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('prepares only overlapping units, including the overhang of a long last fragment', async () => {
+  const db = await openTestDatabase();
+  try {
+    await initializeCatalogSchema(db, 0);
+    const now = 86430000;
+    await db.exec(`INSERT INTO subjects(id,provider_id,handle) VALUES('s',1,'history');
+      INSERT INTO recording_units(id,subject,start,"end",sample,last_start,created_revision)
+        SELECT 'old'||i,'s',i*60000,i*60000+2000,i*60000,i*60000,0 FROM generate_series(1,300) i;
+      INSERT INTO recording_units(id,subject,start,"end",sample,last_start,created_revision) VALUES
+        ('long','s',0,86459000,0,59000,0),('touch','s',86420000,86430000,86420000,86420000,0),
+        ('current','s',86430000,86431000,86430000,86430000,0);`);
+    const revision = () => Promise.resolve(0);
+    const intents = new DeletionIntents(
+      db,
+      new DeletionStore(db, revision),
+      new MediaSelectionStore(db, revision),
+      revision,
+      revision,
+    );
+    const job = await intents.admit('s', randomUUID(), {
+      kind: 'range',
+      mode: 'all',
+      fromMs: now,
+      toMs: now + 1000,
+    });
+    expect(await intents.step(job.id)).toMatchObject({
+      phase: 'plan',
+      scannedUnits: 2,
+      selectedUnits: 2,
+    });
+    expect(
+      await db.prepare('SELECT unit FROM deletion_units WHERE job=? ORDER BY unit').all(job.id),
+    ).toEqual([{ unit: 'current' }, { unit: 'long' }]);
+  } finally {
+    await db.close();
+  }
+});
 
 it('admits 10000 units without enumerating targets and prepares in bounded continuations', async () => {
   const db = await openTestDatabase();

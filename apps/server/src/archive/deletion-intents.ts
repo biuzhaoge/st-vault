@@ -333,7 +333,7 @@ export class DeletionIntents {
           ? 'extras'
           : 'plan';
       const candidates = range
-        ? `u.deleted=0 AND u.start>GREATEST(-1,i.from_ms-86400000) AND u.start<i.to_ms
+        ? `u.deleted=0 AND u.start>=GREATEST(0,i.from_ms-86460000) AND u.start<i.to_ms AND u."end">i.from_ms
         AND u.created_revision<=i.cutoff AND (u.start,u.id)>(i.cursor_start,i.cursor_id)`
         : `u.id>i.cursor_id AND u.id IN(
           SELECT value FROM json_array_elements_text(coalesce(i.payload::json #> '{unitIds}','[]'::json)) AS j(value)

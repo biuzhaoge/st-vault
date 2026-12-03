@@ -3,6 +3,41 @@ import { ResourceMonitor } from './resources.js';
 import { defaultRuntimeSettings } from './settings.js';
 import { SyncClock } from './sync-clock.js';
 describe('storage budgets and retention ownership', () => {
+  it('samples capacity after a deletion even when an older sample is still in flight', async () => {
+    let completed: (() => void) | undefined;
+    let finish!: (value: { freeBytes: number; totalBytes: number }) => void;
+    const readDisk = vi.fn(() => Promise.resolve({ freeBytes: 500, totalBytes: 1000 }));
+    readDisk.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const monitor = new ResourceMonitor({
+      root: '/media',
+      archive: {
+        pruneBefore: vi.fn(),
+        subscribeDeletionComplete: (listener) => {
+          completed = listener;
+          return () => {
+            completed = undefined;
+          };
+        },
+      },
+      settings: () => ({ ...defaultRuntimeSettings, minFreeBytes: 100 }),
+      readDisk,
+      writeProbe: () => Promise.resolve(),
+    });
+    try {
+      monitor.start();
+      const initial = monitor.checkDisk();
+      completed?.();
+      completed?.();
+      expect(readDisk).toHaveBeenCalledTimes(1);
+      finish({ freeBytes: 10, totalBytes: 1000 });
+      await initial;
+      await vi.waitFor(() => expect(monitor.get().freeBytes).toBe(500));
+      expect(readDisk).toHaveBeenCalledTimes(2);
+      expect(monitor.canRecord()).toBe(true);
+    } finally {
+      await monitor.close();
+    }
+  });
   it('defers routine scans under media pressure, keeps low-space retention and eventually advances every cursor', async () => {
     let now = 10_000_000;
     let freeBytes = 500;

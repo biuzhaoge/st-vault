@@ -132,7 +132,16 @@ it('freezes more than 4096 files in bounded pages and accepts without materializ
         `UPDATE segments SET deleted=1 WHERE id IN (${batch.segmentIds.map(() => '?').join(',')})`,
       )
       .run(...batch.segmentIds);
-    await store.advance(id, 128, 0);
+    const checkpoint = vi.spyOn(db, 'prepare');
+    try {
+      expect(await store.advance(id, 128, 0)).toMatchObject({ processed: 128, state: 'running' });
+      expect(checkpoint).toHaveBeenCalledTimes(1);
+    } finally {
+      checkpoint.mockRestore();
+    }
+    expect(
+      await db.prepare('SELECT min(ordinal) AS next FROM deletion_items WHERE job=?').get(id),
+    ).toEqual({ next: 129 });
     expect((await store.next())!.segmentIds).toHaveLength(128);
     const second = await store.begin('stripchat:1', [{ fromMs: 0, toMs: 10000000 }], 10001);
     while (await store.build(second)) {
