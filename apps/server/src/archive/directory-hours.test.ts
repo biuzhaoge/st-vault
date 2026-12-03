@@ -52,6 +52,36 @@ it('materializes old footage on demand and invalidates only changed hours', asyn
   }
 });
 
+it('publishes a visible gap ahead of queued refreshes that already have a usable tile', async () => {
+  const db = await openTestDatabase();
+  const store = new DirectoryHours(
+    db,
+    createCoverageReader(db, new PersonalStore(db), () => Promise.resolve('test')),
+  );
+  const read = (subject: string) =>
+    readDirectoryTiles(db, [subject], [{ fromMs: 0, toMs: 900000 }], 900000);
+  try {
+    await initializeCatalogSchema(db, 0);
+    await store.initialize();
+    await db.exec(`INSERT INTO subjects(id,provider_id,handle) VALUES('a',1,'hot'),('b',2,'cold');
+      INSERT INTO coverage_minutes VALUES('a',0,'[[0,10]]','[0]','[10]',1,10,1,1);`);
+    await read('a');
+    await store.buildRequested();
+    await db.exec(`UPDATE coverage_minutes SET covered_ms=20,spans='[[0,20]]' WHERE subject='a';
+      INSERT INTO coverage_minutes VALUES('b',0,'[[0,15]]','[0]','[15]',1,15,1,1);`);
+    expect((await read('a')).pending[0]?.published).toBe(true);
+    expect((await read('b')).pending).toHaveLength(1);
+    await store.buildRequested();
+    expect((await read('b')).pending).toEqual([]);
+    expect((await read('a')).pending[0]?.published).toBe(true);
+    await store.buildRequested();
+    expect((await read('a')).tiles[0].cell.coveredMs).toBe(20);
+  } finally {
+    await store.close();
+    await db.close();
+  }
+});
+
 it('refreshes pending likes, viewed ranges and accepted deletions before physical cleanup', async () => {
   const db = await openTestDatabase();
   const id = 's';
@@ -60,9 +90,12 @@ it('refreshes pending likes, viewed ranges and accepted deletions before physica
     createCoverageReader(db, new PersonalStore(db), () => Promise.resolve('test')),
   );
   const ranges = [{ fromMs: 0, toMs: 3600000 }];
-  async function cell() {
+  async function cell(published = false) {
     const first = await readDirectoryTiles(db, [id], ranges, 900000);
-    expect(first.pending).toEqual([{ subject: id, start: 0 }]);
+    expect(first.pending).toEqual([
+      { subject: id, start: 0, ...(published && { published: true }) },
+    ]);
+    if (published) expect(first.tiles[0].cell.coveredMs).toBe(50);
     expect(await store.buildRequested()).toBe(true);
     return (await readDirectoryTiles(db, [id], ranges, 900000)).tiles[0]?.cell;
   }
@@ -81,7 +114,7 @@ it('refreshes pending likes, viewed ranges and accepted deletions before physica
       coveredMs: 50,
     });
     await db.exec("INSERT INTO unit_seen_ranges VALUES('u','s',100,75)");
-    expect(await cell()).toMatchObject({
+    expect(await cell(true)).toMatchObject({
       unread: true,
       seen: true,
       seenSpans: [{ fromMs: 50, toMs: 75 }],
@@ -91,7 +124,7 @@ it('refreshes pending likes, viewed ranges and accepted deletions before physica
       VALUES('sel','s',50,100,'all',0,0,0,0);
       INSERT INTO selection_units VALUES('sel','u');
       INSERT INTO favorite_commands(id,seq,subject,selection,liked,total,created) VALUES('fav',1,'s','sel',1,1,0);`);
-    expect(await cell()).toMatchObject({ favorite: true });
+    expect(await cell(true)).toMatchObject({ favorite: true });
     await db.exec(`INSERT INTO media_deletions(id,subject,state,total,from_ms,to_ms,created,updated)
       VALUES('job','s','queued',1,50,100,0,0);
       INSERT INTO deletion_units VALUES('job','u');

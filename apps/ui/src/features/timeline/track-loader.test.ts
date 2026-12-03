@@ -660,32 +660,42 @@ it('preserves overlapping reads during scroll and ignores edits outside a cached
   }
 });
 
-it('backs off when cold work stalls and checks sooner after progress', async () => {
-  vi.useFakeTimers();
-  const remaining = [900, 900, 400, 0];
-  const fetch = vi.fn(() => {
-    const toMs = remaining.shift();
-    return Promise.resolve([
-      { subjectId: 'a', data: { ...row('a'), pendingRanges: toMs ? [{ fromMs: 0, toMs }] : [] } },
-    ]);
-  });
-  const loader = new TrackLoader(fetch, vi.fn());
-  try {
-    loader.update(plan(['a']));
-    await tick();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(fetch).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(599);
-    expect(fetch).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(fetch).toHaveBeenCalledTimes(3);
-    await vi.advanceTimersByTimeAsync(300);
-    expect(fetch).toHaveBeenCalledTimes(4);
-  } finally {
-    loader.close();
-    vi.useRealTimers();
-  }
-});
+it.each([false, true])(
+  'backs off on a stalled gap and checks sooner after progress (mixed refresh %s)',
+  async (mixed) => {
+    vi.useFakeTimers();
+    const remaining = [900, 900, 400, 0];
+    const fetch = vi.fn(() => {
+      const toMs = remaining.shift();
+      return Promise.resolve([
+        {
+          subjectId: 'a',
+          data: {
+            ...row('a'),
+            pendingRanges: toMs ? [{ fromMs: 0, toMs }] : [],
+            ...(mixed && toMs ? { refreshRanges: [{ fromMs: 0, toMs: 1000 }] } : {}),
+          },
+        },
+      ]);
+    });
+    const loader = new TrackLoader(fetch, vi.fn());
+    try {
+      loader.update(plan(['a']));
+      await tick();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(599);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(fetch).toHaveBeenCalledTimes(4);
+    } finally {
+      loader.close();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it('reuses published pixels through cold refreshes and retries until authoritative empty data arrives', async () => {
   vi.useFakeTimers();

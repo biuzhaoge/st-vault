@@ -1956,7 +1956,7 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
     else
       candidates = await read(
         `SELECT s.id,u.start,u."end" FROM segments s JOIN unit_segments m ON m.segment=s.id JOIN recording_units u ON u.id=m.unit WHERE s.subject=? AND s.deleted=0 AND u.start>? AND u.start<? AND u."end">? ORDER BY s.start,s.id LIMIT ${deletionBatchSize}`,
-        from - 86400000,
+        from - 86460000,
         to,
         from,
       );

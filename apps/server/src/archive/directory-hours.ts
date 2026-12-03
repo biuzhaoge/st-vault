@@ -13,6 +13,9 @@ interface HourKey {
   subject: string;
   hour: number;
 }
+interface RequestedHour extends HourKey {
+  published: boolean;
+}
 export type { DirectoryQuarter } from './directory-tile-codec.js';
 import {
   emptyQuarter,
@@ -71,7 +74,7 @@ export async function readDirectoryTiles(
   const bySubject = new Map(subjects.map((s) => [s.id, s]));
   const tiles: { subject: string; start: number; cell: DirectoryQuarter }[] = [];
   const pending: { subject: string; start: number; published?: true }[] = [];
-  const requests = new Map<string, HourKey>();
+  const requests = new Map<string, RequestedHour>();
   const visibilityChanges = new Map<string, MediaTimeRange[]>();
   for (const row of records) {
     const subj = bySubject.get(row.subject);
@@ -102,8 +105,11 @@ export async function readDirectoryTiles(
       start: row.start,
       ...(row.ready === 3 ? { published: true as const } : {}),
     });
-    for (let hour = floorHour(row.start); hour < row.start + stepMs; hour += HOUR)
-      requests.set(keyOf(row.subject, hour), { subject: row.subject, hour });
+    for (let hour = floorHour(row.start); hour < row.start + stepMs; hour += HOUR) {
+      const key = keyOf(row.subject, hour);
+      if (row.ready !== 3 || !requests.has(key))
+        requests.set(key, { subject: row.subject, hour, published: row.ready === 3 });
+    }
   }
   stores.get(db)?.request([...requests.values()]);
   const windows: FootprintWindow[] = [];
@@ -146,6 +152,7 @@ export async function readDirectoryTiles(
 
 export class DirectoryHours {
   private readonly queue = new Map<string, HourKey>();
+  private readonly refreshQueue = new Map<string, HourKey>();
   private timer?: ReturnType<typeof setTimeout>;
   private running?: Promise<void>;
   private busy?: () => boolean;
@@ -235,7 +242,7 @@ export class DirectoryHours {
               next = Math.min(next, Math.max(500, this.probedAt + 2000 - Date.now()));
               this.changedWhileRunning = false;
             }
-            this.schedule(this.queue.size ? Math.min(next, 100) : next);
+            this.schedule(this.queue.size || this.refreshQueue.size ? Math.min(next, 100) : next);
           });
       }, delay),
     );
@@ -247,26 +254,32 @@ export class DirectoryHours {
     stores.delete(this.db);
     await this.running;
   }
-  request(keys: HourKey[]): void {
+  request(keys: RequestedHour[]): void {
     for (const k of keys) {
       const id = keyOf(k.subject, k.hour);
       if (this.queue.has(id)) continue;
-      if (this.queue.size >= 4096) this.queue.delete(this.queue.keys().next().value!);
-      this.queue.set(id, k);
+      if (k.published && this.refreshQueue.has(id)) continue;
+      this.refreshQueue.delete(id);
+      if (this.queue.size + this.refreshQueue.size >= 4096) {
+        if (this.refreshQueue.size)
+          this.refreshQueue.delete(this.refreshQueue.keys().next().value!);
+        else if (k.published) continue;
+        else this.queue.delete(this.queue.keys().next().value!);
+      }
+      (k.published ? this.refreshQueue : this.queue).set(id, k);
     }
     if (keys.length) this.schedule(0);
   }
   async buildRequested(limit = GROUP): Promise<boolean> {
-    const first = this.queue.values().next().value;
+    // Only cold intervals show a gap on screen. Never let a stale color refresh delay one.
+    const queue = this.queue.size ? this.queue : this.refreshQueue;
+    const first = queue.values().next().value;
     if (!first) return false;
     let last = first.hour;
-    while (
-      last - first.hour < (limit - 1) * HOUR &&
-      this.queue.has(keyOf(first.subject, last + HOUR))
-    )
+    while (last - first.hour < (limit - 1) * HOUR && queue.has(keyOf(first.subject, last + HOUR)))
       last += HOUR;
     for (let hour = first.hour; hour <= last; hour += HOUR)
-      this.queue.delete(keyOf(first.subject, hour));
+      queue.delete(keyOf(first.subject, hour));
     await this.build(first.subject, first.hour, last + HOUR);
     return true;
   }

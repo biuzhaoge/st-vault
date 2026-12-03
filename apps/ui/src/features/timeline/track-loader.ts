@@ -18,6 +18,7 @@ interface Row {
 interface Entry {
   data: TrackData;
   pendingMs: number;
+  missingMs: number;
   pendingDelay: number;
   pendingRetryAt: number;
   scope: string;
@@ -33,6 +34,8 @@ const scope = (plan: TrackPlan): string =>
   `${plan.fromMs}:${plan.toMs}:${plan.buckets}:${plan.stepMs ?? 0}:${plan.revision}`;
 const cacheKey = (id: string, plan: TrackPlan): string =>
   `${id}:${plan.fromMs}:${plan.toMs}:${plan.buckets}:${plan.stepMs ?? 0}`;
+const duration = (ranges: TrackData['pendingRanges']): number =>
+  ranges?.reduce((sum, range) => sum + range.toMs - range.fromMs, 0) ?? 0;
 /** Scrolling changes priority, not ownership of a useful in-flight metadata batch. */
 export class TrackLoader {
   private readonly entries = new Map<string, Entry>();
@@ -255,13 +258,15 @@ export class TrackLoader {
           const rowKey = cacheKey(row.subjectId, plan);
           if (this.superseded(row.subjectId, plan, current.order)) continue;
           const previous = this.entries.get(rowKey);
-          const pendingMs =
-            (row.data.refreshRanges ?? row.data.pendingRanges)?.reduce(
-              (sum, range) => sum + range.toMs - range.fromMs,
-              0,
-            ) ?? 0;
+          const missingMs = duration(row.data.pendingRanges);
+          const pendingMs = row.data.refreshRanges ? duration(row.data.refreshRanges) : missingMs;
+          // Published tiles can become stale while a visible gap is filling in.
           const stalled =
-            previous?.scope === key && previous.pendingMs > 0 && pendingMs >= previous.pendingMs;
+            previous?.scope === key &&
+            previous.pendingMs > 0 &&
+            (missingMs
+              ? previous.missingMs > 0 && missingMs >= previous.missingMs
+              : pendingMs >= previous.pendingMs);
           const pendingDelay = pendingMs
             ? Math.min(5000, stalled ? previous.pendingDelay * 2 : 300)
             : 0;
@@ -279,6 +284,7 @@ export class TrackLoader {
           this.entries.set(rowKey, {
             data: display,
             pendingMs,
+            missingMs,
             pendingDelay,
             pendingRetryAt: pendingDelay ? Date.now() + pendingDelay : 0,
             scope: current.invalidated.has(row.subjectId) ? '' : key,

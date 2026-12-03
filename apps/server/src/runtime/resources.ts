@@ -59,6 +59,7 @@ export class ResourceMonitor {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pending: Promise<void> | undefined;
   private diskPending: Promise<void> | undefined;
+  private reclaimedDiskCheckQueued = false;
   private closed = false;
   private detachClock?: () => void;
   private detachDeletion?: () => void;
@@ -390,10 +391,19 @@ export class ResourceMonitor {
   }
   start(): void {
     if (this.closed) return;
-    if (this.options.cleanEmptyDays && this.options.archive.pruneEmptyDays)
-      this.detachDeletion ??= this.options.archive.subscribeDeletionComplete?.(() => {
+    this.detachDeletion ??= this.options.archive.subscribeDeletionComplete?.(() => {
+      if (this.options.cleanEmptyDays && this.options.archive.pruneEmptyDays)
         this.emptyDayRequested = true;
-      });
+      // A sample that started before unlink can still report the old free space.
+      if (this.reclaimedDiskCheckQueued) return;
+      this.reclaimedDiskCheckQueued = true;
+      void (this.diskPending ?? Promise.resolve())
+        .finally(() => {
+          this.reclaimedDiskCheckQueued = false;
+          return this.checkDisk();
+        })
+        .catch((error: unknown) => console.warn('storage_reclaim_disk_check_failed', error));
+    });
     if (this.options.clock) {
       this.detachClock ??= this.options.clock.subscribe('resources', () => this.check());
       return;

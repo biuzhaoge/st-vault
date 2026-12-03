@@ -15,7 +15,7 @@ export function favoriteCoverageWindow(
   from: number,
   to: number,
 ): [string, number, number, number] {
-  return [subject, Math.max(-1, from - 86400000), to, from];
+  return [subject, Math.max(-1, from - 86460000), to, from];
 }
 
 function appendCoverageSpan(

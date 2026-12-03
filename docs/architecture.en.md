@@ -57,6 +57,8 @@ Other missing or expired statuses retain the last known group. IDs awaiting a fi
 
 ## Recording units and UI consistency
 
+The directory builds visible gaps before refreshing published tiles. Seen and favorite changes retain the published coverage while their markers refresh. When a visible gap shrinks, the client checks for the remainder sooner, even if other tiles in the row still need a refresh.
+
 Confirming “Delete unliked” updates screenshots by recording-unit ID. The directory and player timelines update verified intervals immediately and temporarily mute unverified coverage from other pages. Admission freezes both favorite exceptions and the recording cutoff, then notifies open workbenches of the affected broadcaster and window. While density summaries rebuild, the server can supply the remaining unit ranges from the same database snapshot. Both browser caches reconcile this evidence by window and revision. Recording density refreshes in the background without restarting the loading sweep in verified areas. Ordinary browsing uses published summaries.
 
 Capture transitions, seen changes and favorites carry a broadcaster scope. After a favorite commits, other open tabs refresh the affected timeline and favorite markers while keeping the loaded screenshot page. Hidden workbench reads and display clocks pause in monitor-wall mode and resume on return. Recording switches respond individually and batch subsequent directory reads. Settings, CDN and key writes reconcile independently of older reads, which can still deliver unrelated health or disk-cleanup updates.
@@ -72,6 +74,8 @@ Favorites are durably accepted and logically protect media before batched materi
 Preparation and reclamation share 64 processing slots. Confirmed overflow jobs are persisted in the same journal with state `waiting`. When a job finishes or startup recovery runs, the archive transaction fills available slots in admission order. Workers keep per-broadcaster ordering and bounded cross-broadcaster concurrency. Resuming waiting jobs requires a version that supports this state.
 
 After the target recording units are frozen, their full time bounds constrain fragment discovery. Each list page, ordinal range, and cursor is written in the database. Reclamation can begin as soon as a page is durable. The archive tombstones fragments in batches and reclaims the objects from that batch. After directory sync, one durable transaction acknowledges the objects and advances the job cursor. Other archive reclamation retries with independent backoff, including with keep-forever retention. Diagnostic logs distinguish queue wait, plan steps, tombstones, file reclamation, directory sync, and progress acknowledgement.
+
+Range deletion pages through overlapping recording units, including long fragments that extend across the start of the window. A completed deletion triggers a fresh filesystem capacity sample. Completions that arrive together share the next sample.
 
 Delete unliked preserves the favorite exclusions in effect at admission. If a favorite is removed while a job is waiting or preparing, the same durable transaction records the matching exclusions in affected deletion intents. The original deletion continues across restarts. The status panel treats a terminal cancellation under the earlier favorite revision guard as historical and reports current issues separately.
 

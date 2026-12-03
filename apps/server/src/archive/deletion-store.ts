@@ -468,18 +468,19 @@ export class DeletionStore {
           )
           .get<{ bytes: number }>(id, JSON.stringify(gcObjectIds)))!.bytes
       : reclaimed;
-    await this.db
+    // Drop only the prefix confirmed by this cursor and return its new receipt.
+    const result = await this.db
       .prepare(
-        `UPDATE media_deletions SET processed=?,reclaimed=reclaimed+?,
-        state=CASE WHEN state='preparing' THEN state WHEN ?>=total THEN 'completed' ELSE 'running' END,
-        updated=?,error=NULL,retry_at=0 WHERE id=?`,
+        `WITH progress AS (
+          UPDATE media_deletions SET processed=?,reclaimed=reclaimed+?,
+          state=CASE WHEN state='preparing' THEN state WHEN ?>=total THEN 'completed' ELSE 'running' END,
+          updated=?,error=NULL,retry_at=0 WHERE id=? RETURNING *
+        ), pruned AS (
+          DELETE FROM deletion_items i USING progress p WHERE i.job=p.id AND i.ordinal<=p.processed
+        ) SELECT ${columns} FROM progress`,
       )
-      .run(processed, reclaimedBytes, processed, Date.now(), id);
-    const result = await this.get(id);
-    // Already-checkpointed IDs no longer participate in visibility or recovery.
-    await this.db
-      .prepare('DELETE FROM deletion_items WHERE job=? AND ordinal<=?')
-      .run(id, processed);
+      .get<MediaDeletionJob>(processed, reclaimedBytes, processed, Date.now(), id);
+    if (!result) throw Error('MEDIA_DELETION_NOT_FOUND');
     if (result.state === 'completed') await this.promoteWaiting();
     return result;
   }
