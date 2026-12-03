@@ -24,7 +24,7 @@ import { RecordingUnitIndex } from './unit-index.js';
 import { lstat, mkdir, realpath, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { Metadata } from './metadata.js';
-import { orphanCandidates } from './orphan-candidates.js';
+import { orphanCandidates, type OrphanCandidate } from './orphan-candidates.js';
 import { TaskPool, TaskWakeup } from './task-pool.js';
 import type {
   ArchiveReason,
@@ -500,37 +500,44 @@ class Archive implements ArchiveHandle {
       await rename(source, path.join(orphaned, `${randomUUID()}-${name}`));
       await syncDirectory(orphaned);
     };
+    const unknown = async (items: OrphanCandidate[]): Promise<OrphanCandidate[]> => {
+      const ids = items.flatMap((item) => (item.objectId ? [item.objectId] : []));
+      if (!ids.length) return items;
+      const known = new Set(await this.db.call<string[]>('knownObjects', { subjectId: id, ids }));
+      return items.filter((item) => !item.objectId || !known.has(item.objectId));
+    };
     for await (const batch of orphanCandidates(dir)) {
       if (this.closing || this.poisoned) return false;
       await this.fault?.('before-orphan-batch');
       if (this.closing || this.poisoned) return false;
-      // Commits rename before journal/index commit. Hold their subject queue
-      // while deciding whether a candidate is unowned, including staging files.
-      await this.serial(
-        id,
-        async () => {
-          const known = new Set(
-            await this.db.call<string[]>('knownObjects', {
-              subjectId: id,
-              ids: batch.flatMap((item) => (item.objectId ? [item.objectId] : [])),
-            }),
-          );
-          for (const item of batch) {
-            if (item.objectId && known.has(item.objectId)) continue;
-            try {
-              const info = await lstat(item.filename);
-              if (!info.isFile() || info.isSymbolicLink()) failure('UNSAFE_ARCHIVE_PATH');
-              await isolate(item.filename, item.name);
-            } catch (error) {
-              // A completed commit or GC may have consumed a candidate while it
-              // waited for the subject queue. Absence is already reconciled.
-              if (fileErrorCode(error) !== 'ENOENT') throw error;
+      const started = performance.now();
+      // Recognized files require no action. Only a potential orphan needs a
+      // second membership check serialized with rename, journal and index commit.
+      const suspects = await this.withBackgroundReads(() => unknown(batch));
+      if (suspects.length)
+        await this.serial(
+          id,
+          async () => {
+            for (const item of await unknown(suspects)) {
+              try {
+                const info = await lstat(item.filename);
+                if (!info.isFile() || info.isSymbolicLink()) failure('UNSAFE_ARCHIVE_PATH');
+                await isolate(item.filename, item.name);
+              } catch (error) {
+                // A completed commit or GC may have consumed a candidate while it
+                // waited for the subject queue. Absence is already reconciled.
+                if (fileErrorCode(error) !== 'ENOENT') throw error;
+              }
             }
-          }
-        },
-        true,
+          },
+          true,
+        );
+      const elapsed = performance.now() - started;
+      const rest = Math.min(
+        1000,
+        Math.max(25, elapsed * (this.options.mediaPressure?.busy() ? 4 : 1)),
       );
-      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      await new Promise<void>((resolve) => setTimeout(resolve, rest));
     }
     return true;
   }

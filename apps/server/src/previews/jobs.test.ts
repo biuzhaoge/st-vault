@@ -2067,6 +2067,7 @@ it('cools empty unit scans while exact commit membership immediately discovers a
     [subject, 'b'],
   ]);
   expect(render.mock.calls.map(([job]) => job.unit)).toEqual(['a', 'b']);
+  expect(listSubjects).toHaveBeenCalledOnce();
 });
 
 it.each([

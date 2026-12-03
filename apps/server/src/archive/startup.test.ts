@@ -9,6 +9,7 @@ import type { TestPostgresServer } from '../database/postgres.test-support.js';
 import { beforeAll, afterAll } from 'vitest';
 import { expect, it, vi } from 'vitest';
 import { openArchive } from './index.js';
+import { Metadata } from './metadata.js';
 import { orphanCandidates } from './orphan-candidates.js';
 import type { CommitInput } from '../ports.js';
 
@@ -93,6 +94,66 @@ it('opens the recovered archive before orphan inspection and persists an interru
     await rm(root, { recursive: true, force: true });
   }
 }, 15000);
+
+it('allows a recording to commit while recovery checks an already catalogued batch', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-recovery-read-'));
+  const input: CommitInput = {
+    subjectId: 'stripchat:1',
+    sourceEpoch: 'e',
+    sourceSequence: '1',
+    init: null,
+    bytes: new Uint8Array([1]),
+    durationSeconds: 1,
+    wallStartMs: 1000,
+    timeBasis: 'source-pdt',
+    uncertaintyMs: null,
+    discontinuity: false,
+  };
+  const first = await openArchive({ root });
+  await first.upsertSubjects([{ id: input.subjectId, providerId: 1, handle: 'fixture' }]);
+  await first.commit(input);
+  await first.close();
+  const db = await openTestDatabase(libraryIndexPath(root));
+  await db.exec("UPDATE settings SET value='0' WHERE key='archive.clean'");
+  await db.close();
+  let unblock!: () => void, checking!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  const entered = new Promise<void>((resolve) => {
+    checking = resolve;
+  });
+  const original = Metadata.prototype.call;
+  const spy = vi.spyOn(Metadata.prototype, 'call').mockImplementation(async function (
+    this: Metadata,
+    ...args: Parameters<typeof original>
+  ) {
+    if (args[0] === 'knownObjects') {
+      checking();
+      await gate;
+    }
+    return original.apply(this, args);
+  });
+  const archive = await openArchive({ root });
+  try {
+    await entered;
+    const committed = vi.fn();
+    const write = archive
+      .commit({ ...input, sourceSequence: '2', wallStartMs: 3000 })
+      .then(committed);
+    try {
+      await vi.waitFor(() => expect(committed).toHaveBeenCalledOnce());
+    } finally {
+      unblock();
+      await write;
+    }
+  } finally {
+    unblock();
+    spy.mockRestore();
+    await archive.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it('never quarantines an in-flight rename before its journal and index commit', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'stv-startup-race-'));

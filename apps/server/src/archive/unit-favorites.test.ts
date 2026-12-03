@@ -138,6 +138,25 @@ it('projects only the visible fragments of favorites, including accepted command
     await db.close();
   }
 });
+it('checks visibility only for the unit IDs sent by the player', async () => {
+  const { db, personal } = await fixture(6000);
+  try {
+    const evidence = [{ unitId: 'unit-5973', toMs: 5973 * 60000 + 1000 }];
+    const statements = vi.spyOn(db, 'prepare');
+    expect(await personal.markSeen('stripchat:1', evidence)).toEqual({ changed: 1 });
+    const sql = statements.mock.calls.find(([q]) => q.includes('INSERT INTO unit_seen_ranges'))![0];
+    statements.mockRestore();
+    const rows = await db
+      .prepare('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + sql)
+      .all(Date.now(), JSON.stringify(evidence), 'stripchat:1');
+    const [{ Plan: plan }] = rows[0]['QUERY PLAN'] as [{ Plan: Record<string, number> }];
+    expect(plan['Shared Hit Blocks'] + plan['Shared Read Blocks']).toBeLessThan(100);
+    expect(await personal.markSeen('stripchat:1', evidence)).toEqual({ changed: 0 });
+  } finally {
+    await db.close();
+  }
+});
+
 it('uses bounded history windows and indexed unit membership', async () => {
   const { db, units } = await fixture(10000);
   try {

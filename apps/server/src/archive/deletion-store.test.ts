@@ -73,6 +73,29 @@ it('checks confirmed jobs and residual footage for only the requested subject in
   }
 });
 
+it('checks residual footage without walking reclaimed recording history', async () => {
+  const db = await openTestDatabase();
+  try {
+    await initializeCatalogSchema(db, 0);
+    await db.exec(`INSERT INTO subjects(id,provider_id,handle) VALUES('stripchat:1',1,'test');
+      INSERT INTO recording_units(id,subject,start,"end",sample,last_start,created_revision,deleted)
+        SELECT 'u'||n,'stripchat:1',n*60000,n*60000+1000,n*60000,n*60000,n,(n<=2000)::int
+        FROM generate_series(1,6000) n;
+      INSERT INTO segments(id,subject,epoch,sequence,media,start,"end",json,deleted)
+        SELECT id,subject,'e',id,'m',start,"end",'{}',deleted FROM recording_units;
+      INSERT INTO unit_segments SELECT id,id FROM recording_units;
+      ANALYZE recording_units; ANALYZE unit_segments; ANALYZE segments;`);
+    const sql = `SELECT ${pendingDeletionSql} AS pending`;
+    const args = ['stripchat:1', 300000000, 330000000];
+    const rows = await db.prepare('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + sql).all(...args);
+    const [{ Plan: plan }] = rows[0]['QUERY PLAN'] as [{ Plan: Record<string, number> }];
+    expect(plan['Shared Hit Blocks'] + plan['Shared Read Blocks']).toBeLessThan(180);
+    expect(await db.prepare(sql).get(...args)).toEqual({ pending: false });
+  } finally {
+    await db.close();
+  }
+});
+
 it('freezes more than 4096 files in bounded pages and accepts without materializing IDs', async () => {
   const db = await openTestDatabase();
   try {

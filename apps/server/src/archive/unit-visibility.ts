@@ -31,6 +31,7 @@ export async function initializeDeletionVisibility(db: SqlDatabase): Promise<voi
     CREATE INDEX IF NOT EXISTS deletion_subject_unfinished ON media_deletions(subject)
       WHERE state IN (${unfinishedDeletionStates});
     CREATE INDEX IF NOT EXISTS unit_deleted_only ON recording_units(id) WHERE deleted=1;
+    CREATE INDEX IF NOT EXISTS unit_deleted_window ON recording_units(subject,start,"end") WHERE deleted=1;
     DROP INDEX IF EXISTS deletion_subject_active;
     CREATE OR REPLACE VIEW visible_segments AS SELECT s.* FROM segments s WHERE
       CASE WHEN ${unfinishedJobs}

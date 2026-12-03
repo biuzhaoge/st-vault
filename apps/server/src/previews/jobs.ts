@@ -98,6 +98,7 @@ export class ScreenshotJobs {
   private auditCursor: [string, number, number, string] = ['', -1, -1, ''];
   private scanIndex = 0;
   private scanAfter = 0;
+  private scanRoster?: { ids: string[]; refreshAt: number };
   private pruneScanAfter = 0;
   private idleScanAfter = 0;
   private scanRevision = 0;
@@ -780,18 +781,24 @@ export class ScreenshotJobs {
       return;
     this.scanAfter = now + HISTORY_SCAN_MS;
     const rotationRevision = this.scanRevision;
-    const subjects = await this.options.archive.listSubjects({ activity: false });
-    await this.pruneRemovedScanCursors(
-      subjects.map(({ id }) => id),
-      now,
-    );
+    // Live commits already identify their exact subject and segment. Refresh
+    // the history roster on its own clock even while those commits wake the scan.
+    if (!this.scanRoster || now >= this.scanRoster.refreshAt) {
+      const subjects = await this.options.archive.listSubjects({ activity: false });
+      this.scanRoster = {
+        ids: subjects.map(({ id }) => id),
+        refreshAt: now + IDLE_DIRECTORY_RECHECK_MS,
+      };
+      await this.pruneRemovedScanCursors(this.scanRoster.ids, now);
+    }
+    const ids = this.scanRoster.ids;
     let empty = 0,
       visited = 0,
       nextCooldown = Infinity;
     // Empty subjects share one bounded scan budget instead of each consuming
     // a 250ms scheduling slot. Already cooled subjects need no archive query.
-    for (; visited < subjects.length && empty < 16 && !this.closed; visited++) {
-      const subject = subjects[this.scanIndex++ % subjects.length].id;
+    for (; visited < ids.length && empty < 16 && !this.closed; visited++) {
+      const subject = ids[this.scanIndex++ % ids.length];
       const cooldown = this.scanCooldown.get(subject) ?? 0;
       if (cooldown > performance.now()) {
         nextCooldown = Math.min(nextCooldown, cooldown);
@@ -841,8 +848,8 @@ export class ScreenshotJobs {
       empty++;
     }
     // Keep probing for roster-only changes when every known subject is cooling.
-    if (visited === subjects.length && rotationRevision === this.scanRevision && !this.dirty.size)
-      this.idleScanAfter = Math.min(nextCooldown, performance.now() + IDLE_DIRECTORY_RECHECK_MS);
+    if (visited === ids.length && rotationRevision === this.scanRevision && !this.dirty.size)
+      this.idleScanAfter = Math.min(nextCooldown, this.scanRoster.refreshAt);
   }
   private key(job: Pick<SnapshotJob, 'subject' | 'unit'>): string {
     return `${job.subject}/${job.unit}`;
