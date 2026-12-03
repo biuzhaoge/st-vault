@@ -1,5 +1,19 @@
 # 更新日志 · Changelog
 
+## 0.3.7
+
+### 中文
+
+- 时间线优先补齐屏幕上的空缺。标记已读或收藏时保留已显示的录像区间，减少小段反复扫光。
+- 区间删除跳过已经结束的无关录像单元，减少每批回收进度写回的数据库往返。任务完成后立即重新读取磁盘可用空间。
+- 修复少见的长分片跨过选区起点时，收藏覆盖和区间删除可能遗漏对应录像的问题。
+
+### English
+
+- Visible gaps on the timeline load first. Changing a favorite or marking footage as viewed keeps published intervals on screen while their markers refresh.
+- Range deletion skips recording units that ended before the selection and uses fewer database calls per reclamation checkpoint. The server samples free disk space again when a job finishes.
+- Fixed missing favorite coverage and range deletion for unusually long fragments that overlap the start of a selection.
+
 ## 0.3.6
 
 ### 中文
