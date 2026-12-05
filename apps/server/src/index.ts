@@ -29,6 +29,7 @@ import { createLiveProxy } from './live/index.js';
 import { resolveDataDirectory } from './runtime/data-path.js';
 import { getExecutionPolicy } from './runtime/execution-policy.js';
 import { MediaPressure } from './runtime/media-pressure.js';
+import { trustProxySetting } from './runtime/trust-proxy.js';
 
 const moduleRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const parentManifest = path.join(moduleRoot, '..', 'package.json');
@@ -295,7 +296,12 @@ try {
     live,
     backgroundTasks: () => [runEvents.backgroundTask()],
     ingressStats: () => sharedIngress.stats(),
-    allowedOrigins: ['http://127.0.0.1:5174', 'http://localhost:5174'],
+    // The Vite dev server is a same-site origin; never admit it in a deployment.
+    allowedOrigins:
+      process.env.NODE_ENV === 'production'
+        ? []
+        : ['http://127.0.0.1:5174', 'http://localhost:5174'],
+    trustProxy: trustProxySetting(),
   });
   const onSignal = (): void => {
     runBackground(

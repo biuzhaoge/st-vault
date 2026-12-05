@@ -44,6 +44,7 @@ const CONFIRMED = `((json::jsonb->>'kind') IN ('run_started','run_stopped','run_
 export class EventStore {
   private readonly db: SqlDatabase;
   private currentRun: string | undefined;
+  private cachedMeta?: { signature: string; value: EventMeta };
   private readonly retentionDays: number;
   private readonly maxEvents: number;
   constructor(
@@ -166,22 +167,34 @@ export class EventStore {
     return true;
   }
   async expireDue(at: number): Promise<void> {
-    const rows = await this.db
+    // Same bounded, ordered admission as the previous per-row loop, in one statement:
+    // a backlog after downtime would otherwise issue up to a thousand round trips.
+    await this.db
       .prepare(
-        "SELECT h.*,s.handle FROM status_heads h JOIN subjects s ON s.id=h.subject WHERE h.active=1 AND h.event_expired=0 AND h.status!='UNKNOWN' AND h.valid_until<=? AND s.monitor=1 ORDER BY h.valid_until,h.subject LIMIT 1000",
+        `WITH due AS (
+          SELECT h.subject FROM status_heads h JOIN subjects s ON s.id=h.subject
+          WHERE h.active=1 AND h.event_expired=0 AND h.status!='UNKNOWN' AND h.valid_until<=?
+            AND s.monitor=1
+          ORDER BY h.valid_until,h.subject LIMIT 1000
+        )
+        UPDATE status_heads h SET event_expired=1 FROM due WHERE h.subject=due.subject`,
       )
-      .all<Head>(at);
-    for (const head of rows) await this.expire(head, at);
+      .run(at);
   }
   async meta(): Promise<EventMeta> {
-    const row = await this.state(),
-      oldest =
-        (
-          await this.one<{
-            id: number;
-          }>(`SELECT id FROM archive_events WHERE ${CONFIRMED} ORDER BY id LIMIT 1`)
-        )?.id ?? Math.min(Number.MAX_SAFE_INTEGER, row.latest + 1);
-    return {
+    const row = await this.state();
+    // Every writer of archive_events advances revision and the counters below, so an
+    // unchanged signature proves the three derived reads would return the same values.
+    // Steady-state meta reads therefore cost one single-row lookup instead of four scans.
+    const signature = `${row.revision}:${row.latest}:${row.read_cursor}:${row.event_count}`;
+    if (this.cachedMeta?.signature === signature) return this.cachedMeta.value;
+    const oldest =
+      (
+        await this.one<{
+          id: number;
+        }>(`SELECT id FROM archive_events WHERE ${CONFIRMED} ORDER BY id LIMIT 1`)
+      )?.id ?? Math.min(Number.MAX_SAFE_INTEGER, row.latest + 1);
+    const value: EventMeta = {
       latestCursor:
         (
           await this.one<{
@@ -200,6 +213,8 @@ export class EventStore {
       retentionDays: this.retentionDays,
       maxEvents: this.maxEvents,
     };
+    this.cachedMeta = { signature, value };
+    return value;
   }
   async list(after: number, limit: number, before?: number): Promise<EventsResponse> {
     const rows = await this.db

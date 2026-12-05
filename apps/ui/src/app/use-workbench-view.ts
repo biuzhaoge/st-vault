@@ -77,6 +77,9 @@ export function useWorkbenchView(session: SessionInfo | null, visible: boolean) 
     },
     active,
     `${storageKey}:${dayStart(nowMs)}`,
+    // Past-day retention changes invalidate the server-side empty-day set; keep a
+    // cleanup burst to one rebuild instead of one per notification.
+    { minimumIntervalMs: 1000 },
   );
   const [restorePosition, setRestorePosition] = useState<ListPosition | null>(null);
   const workspaceState = useRef<WorkspaceState>({ list: null, playback: null });

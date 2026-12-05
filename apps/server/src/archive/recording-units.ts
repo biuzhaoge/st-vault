@@ -157,18 +157,30 @@ export class RecordingUnits {
     return true;
   }
   async seal(subject: string): Promise<void> {
-    const affected = (await this.db
+    await this.sealMany([subject]);
+  }
+  /** One statement pair covers a whole policy batch; listeners still fire per subject. */
+  async sealMany(subjects: readonly string[]): Promise<void> {
+    const ids = [...new Set(subjects)];
+    if (!ids.length) return;
+    const payload = JSON.stringify(ids);
+    const sealed = await this.db
       .prepare(
-        'SELECT min(start) start,max("end") "end" FROM recording_units WHERE subject=? AND closed=0',
+        `WITH open_units AS (
+          SELECT subject,min(start) start,max("end") "end"
+          FROM recording_units
+          WHERE closed=0 AND subject IN (SELECT value FROM json_array_elements_text(?::json))
+          GROUP BY subject
+        ), sealed_units AS (
+          UPDATE recording_units SET closed=1
+          WHERE closed=0 AND subject IN (SELECT value FROM json_array_elements_text(?::json))
+          RETURNING subject
+        )
+        SELECT o.subject,o.start,o."end" FROM open_units o
+        WHERE EXISTS(SELECT 1 FROM sealed_units c WHERE c.subject=o.subject)`,
       )
-      .get<{
-        start: number | null;
-        end: number | null;
-      }>(subject))!;
-    const result = await this.db
-      .prepare('UPDATE recording_units SET closed=1 WHERE subject=? AND closed=0')
-      .run(subject);
-    if (Number(result.changes)) this.changed(subject, affected.start!, affected.end!);
+      .all<{ subject: string; start: number; end: number }>(payload, payload);
+    for (const row of sealed) this.changed(row.subject, row.start, row.end);
   }
   async retireSegments(segments: readonly { id: string; visible: boolean }[]): Promise<void> {
     const units = await this.db

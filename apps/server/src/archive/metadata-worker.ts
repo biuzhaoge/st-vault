@@ -88,6 +88,14 @@ const { readEmptyDays, pruneEmptyHistory } = (await import(
 const cleanupPending = `CASE WHEN a.following=0 AND
   ((ar.value IS NULL AND uf.value='1' AND vu.value='accepted') OR (ar.value='account_disabled' AND bu.value IS NOT NULL))
   THEN NOT ${hasSubjectFootage} ELSE false END`;
+/**
+ * Activity columns (`last_recorded`, `last_online`, `online_since`) are correlated
+ * probes and the `online_since` run walk. Measured 2026-12: a full 400-subject list
+ * costs ~12ms inside the worker, ~7ms of it activity (IPC is ~5ms), so materialising
+ * them into `subjects` would buy a few milliseconds while adding a second writer
+ * contract for every append, deletion and status transition. Callers that only need
+ * directory identity (the sync hub) pass `activity: false` and skip all of it.
+ */
 const subjectSelect = (activity = true): string => `SELECT s.*,
   ${
     activity
@@ -181,6 +189,8 @@ interface RequestInput {
   stepMs: DirectoryStepMs;
   protection?: string[];
   includePendingDeletion?: boolean;
+  /** Identifies one resumable physical empty-day sweep; a new id recomputes. */
+  sweep?: number;
   enabled: boolean;
   excludedSubjects?: string[];
   commandId?: string;
@@ -899,16 +909,35 @@ async function observeStatus(
   });
 }
 async function disableStatus(id: string): Promise<void> {
-  const head = await one<StatusHead>('SELECT * FROM status_heads WHERE subject=?', id);
-  if (head?.active) {
-    // Monitoring ends at the policy write; never stretch an already expired lease.
-    const end = Math.max(head.last_at, Math.min(head.valid_until, Date.now()));
-    await db
-      .prepare('UPDATE status_intervals SET "end"=? WHERE subject=? AND start=?')
-      .run(end, id, head.start);
-    await db.prepare('UPDATE status_heads SET valid_until=?,active=0 WHERE subject=?').run(end, id);
-  }
-  await db.prepare("UPDATE subjects SET status='UNKNOWN' WHERE id=?").run(id);
+  await disableStatuses([id]);
+}
+/** Batch form of {@link disableStatus}; one snapshot keeps every lease end at the same write. */
+async function disableStatuses(subjects: readonly string[]): Promise<void> {
+  const ids = [...new Set(subjects)];
+  if (!ids.length) return;
+  const payload = JSON.stringify(ids);
+  await db
+    .prepare(
+      `WITH targets AS (
+        SELECT h.subject,h.start AS head_start,
+          GREATEST(h.last_at,LEAST(h.valid_until,?)) AS end_at
+        FROM status_heads h
+        WHERE h.active=1 AND h.subject IN (SELECT value FROM json_array_elements_text(?::json))
+      ), moved AS (
+        -- Trims the open interval to the same instant the lease is released.
+        -- PostgreSQL runs data-modifying CTEs exactly once even when unreferenced.
+        UPDATE status_intervals i SET "end"=t.end_at
+        FROM targets t WHERE i.subject=t.subject AND i.start=t.head_start
+      )
+      UPDATE status_heads h SET valid_until=t.end_at,active=0
+      FROM targets t WHERE h.subject=t.subject`,
+    )
+    .run(Date.now(), payload);
+  await db
+    .prepare(
+      "UPDATE subjects SET status='UNKNOWN' WHERE id IN (SELECT value FROM json_array_elements_text(?::json))",
+    )
+    .run(payload);
 }
 async function deleteJournalSegments(subject: string, segmentIds: string[]): Promise<boolean> {
   const segments = await many<DeletedSegment>(
@@ -1263,12 +1292,36 @@ const calendarDate = new Intl.DateTimeFormat('en-CA', {
   dateStyle: 'short',
 });
 let emptyDayCache: { date: string; revision: number; days: MediaTimeRange[] } | undefined;
+/** The physical sweep snapshot is only reused inside one sweep and only while no
+ * visible media change landed; it never outlives the drain that asked for it. */
+let physicalSweep:
+  | { sweep: number; date: string; floor: number; revision: number; days: MediaTimeRange[] }
+  | undefined;
 const handlers: Record<string, (input: RequestInput) => unknown> = {
-  emptyRecordingDays: async ({ at, from, includePendingDeletion }) => {
+  emptyRecordingDays: async ({ at, from, includePendingDeletion, sweep }) => {
     const origin = personalStore.identity.timelineStartMs;
-    // Tombstones after deletion admission do not publish a new visible revision.
-    if (includePendingDeletion)
-      return await readEmptyDays(db, calendarZone, Math.max(origin, from), at);
+    // This branch asks about physically present fragments, not the visible view:
+    // deletion admission publishes a revision, but the later physical tombstone
+    // (segments.deleted) does not, so `emptyDayCache` can never observe a date
+    // becoming physically empty. Keeping it uncached is what lets the sweep find
+    // those dates at all; the sweep is cursor-bounded and revalidates presence
+    // inside its own write transaction.
+    if (includePendingDeletion) {
+      const floor = Math.max(origin, from),
+        date = calendarDate.format(at),
+        revision = await currentRevision();
+      if (
+        sweep !== undefined &&
+        physicalSweep?.sweep === sweep &&
+        physicalSweep.date === date &&
+        physicalSweep.floor === floor &&
+        physicalSweep.revision === revision
+      )
+        return physicalSweep.days;
+      const days = await readEmptyDays(db, calendarZone, floor, at);
+      if (sweep !== undefined) physicalSweep = { sweep, date, floor, revision, days };
+      return days;
+    }
     const revision = await currentRevision(),
       date = calendarDate.format(at);
     if (
@@ -1570,28 +1623,42 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
         'UPDATE subjects SET auto_record=?,monitor=1 WHERE id IN (SELECT s.id FROM subjects s LEFT JOIN account_subjects a ON a.subject=s.id WHERE a.following IS DISTINCT FROM 0) RETURNING id',
         enabled ? 1 : 0,
       );
-      if (!enabled) for (const { id } of rows) await units.seal(id);
-      return rows.map(({ id }) => id);
+      const ids = rows.map(({ id }) => id);
+      if (!enabled) await units.sealMany(ids);
+      return ids;
     }),
   policies: async ({ ids, patch }) =>
     await transaction(async () => {
+      // One lookup carries both admission checks; order still decides which code wins.
+      const admitted = new Map(
+        (
+          await many<{ id: string; account_following: number | null }>(
+            `SELECT s.id,a.following AS account_following FROM subjects s
+              LEFT JOIN account_subjects a ON a.subject=s.id
+              WHERE s.id IN (SELECT value FROM json_array_elements_text(?::json))`,
+            JSON.stringify(ids),
+          )
+        ).map((row) => [row.id, row.account_following]),
+      );
       for (const id of ids) {
-        await requireSubject(id);
-        if (patch.autoRecord === true && (await requireSubjectDetails(id)).account_following === 0)
-          throw Error('SUBJECT_ARCHIVED');
+        if (!admitted.has(id)) throw Error('SUBJECT_NOT_FOUND');
+        if (patch.autoRecord === true && admitted.get(id) === 0) throw Error('SUBJECT_ARCHIVED');
       }
-      for (const id of ids) {
-        if (patch.monitorEnabled !== undefined)
-          await db
-            .prepare('UPDATE subjects SET monitor=? WHERE id=?')
-            .run(patch.monitorEnabled ? 1 : 0, id);
-        if (patch.autoRecord !== undefined)
-          await db
-            .prepare('UPDATE subjects SET auto_record=? WHERE id=?')
-            .run(patch.autoRecord ? 1 : 0, id);
-        if (patch.monitorEnabled === false) await disableStatus(id);
-        if (patch.monitorEnabled === false || patch.autoRecord === false) await units.seal(id);
-      }
+      const payload = JSON.stringify(ids);
+      if (patch.monitorEnabled !== undefined)
+        await db
+          .prepare(
+            'UPDATE subjects SET monitor=? WHERE id IN (SELECT value FROM json_array_elements_text(?::json))',
+          )
+          .run(patch.monitorEnabled ? 1 : 0, payload);
+      if (patch.autoRecord !== undefined)
+        await db
+          .prepare(
+            'UPDATE subjects SET auto_record=? WHERE id IN (SELECT value FROM json_array_elements_text(?::json))',
+          )
+          .run(patch.autoRecord ? 1 : 0, payload);
+      if (patch.monitorEnabled === false) await disableStatuses(ids);
+      if (patch.monitorEnabled === false || patch.autoRecord === false) await units.sealMany(ids);
       return ids.length;
     }),
   observation: async ({ id, status, at, leaseMs, transitionAt }) => {

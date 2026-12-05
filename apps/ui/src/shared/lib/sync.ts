@@ -17,6 +17,8 @@ interface RefreshOptions {
   clockIntervalMs?: number;
   readOnMount?: boolean;
   timelineSubjectId?: string;
+  /** Coalesce bursts: merge invalidations instead of reading again inside this window. */
+  minimumIntervalMs?: number;
 }
 export type SyncReadOutcome = { status: 'retry'; notBeforeMs: number } | { status: 'stop' };
 export type SyncReadResult = void | SyncReadOutcome;
@@ -319,6 +321,7 @@ export function useSyncRefresh(
     clockIntervalMs = 0,
     readOnMount = true,
     timelineSubjectId,
+    minimumIntervalMs = 0,
   }: RefreshOptions = {},
 ): void {
   const callbackRef = useRef(callback);
@@ -400,10 +403,14 @@ export function useSyncRefresh(
         document.visibilityState === 'visible' &&
         scheduled === undefined
       )
-        scheduled = window.setTimeout(() => {
-          scheduled = undefined;
-          run();
-        }, 80);
+        scheduled = window.setTimeout(
+          () => {
+            scheduled = undefined;
+            run();
+          },
+          // A burst merges into one read; the pending invalidations are kept either way.
+          Math.max(80, lastReadAt + minimumIntervalMs - Date.now()),
+        );
     };
     const visibility = () => {
       if (document.visibilityState === 'visible') return; // The shared SSE reconnect reconciles on resume.
@@ -463,5 +470,14 @@ export function useSyncRefresh(
       window.removeEventListener(EVENT, notice);
       window.removeEventListener(CLOCK, clock);
     };
-  }, [key, enabled, scope, onClock, clockIntervalMs, readOnMount, timelineSubjectId]);
+  }, [
+    key,
+    enabled,
+    scope,
+    onClock,
+    clockIntervalMs,
+    readOnMount,
+    timelineSubjectId,
+    minimumIntervalMs,
+  ]);
 }

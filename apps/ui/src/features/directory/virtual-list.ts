@@ -65,6 +65,9 @@ export function reconcileRowViewport(
     return top;
   const positions = new Map(next.map((id, index) => [id, index]));
   const stable = stableRowIds(previous, positions);
+  // Nothing survived: the result set was replaced, so only the top is meaningful.
+  if (!stable.size) return 0;
+  const limit = Math.max(0, next.length * SUBJECT_ROW_HEIGHT - height);
   const origin = Math.min(previous.length - 1, Math.max(0, Math.floor(top / SUBJECT_ROW_HEIGHT)));
   let target: number | undefined;
   for (let distance = 0; distance < previous.length && target === undefined; distance++) {
@@ -73,13 +76,12 @@ export function reconcileRowViewport(
     if (stable.has(after)) target = positions.get(after);
     if (target === undefined && stable.has(before)) target = positions.get(before);
   }
-  return Math.max(
-    0,
-    Math.min(
-      target === undefined ? 0 : target * SUBJECT_ROW_HEIGHT + (top % SUBJECT_ROW_HEIGHT),
-      next.length * SUBJECT_ROW_HEIGHT - height,
-    ),
-  );
+  // Follow a shift only when the membership change above explains it: one inserted or
+  // removed row moves the visible block by exactly one. A reorder moves rows the user
+  // is not looking at, and chasing the anchor there drags the viewport across the list.
+  if (target === undefined || target - origin !== next.length - previous.length)
+    return Math.min(top, limit);
+  return Math.max(0, Math.min(target * SUBJECT_ROW_HEIGHT + (top % SUBJECT_ROW_HEIGHT), limit));
 }
 export function virtualRows(
   count: number,

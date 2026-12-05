@@ -41,6 +41,44 @@ it('persists the global default and inherits only on joining, never on ordinary 
   }
 });
 
+it('applies a batch policy atomically across the listed subjects only', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-batch-policy-'));
+  const archive = await openArchive({ root });
+  const item = (id: number) => ({ id: `stripchat:${id}`, providerId: id, handle: `subject${id}` });
+  try {
+    await archive.upsertSubjects([item(1), item(2), item(3)], { syncAccount: true });
+    await archive.setGlobalRecording(true);
+    expect(
+      await archive.setPolicies(['stripchat:1', 'stripchat:2'], {
+        autoRecord: false,
+        monitorEnabled: false,
+      }),
+    ).toBe(2);
+    expect(await archive.getSubject('stripchat:1')).toMatchObject({
+      autoRecord: false,
+      monitorEnabled: false,
+    });
+    expect(await archive.getSubject('stripchat:2')).toMatchObject({
+      autoRecord: false,
+      monitorEnabled: false,
+    });
+    expect(await archive.getSubject('stripchat:3')).toMatchObject({
+      autoRecord: true,
+      monitorEnabled: true,
+    });
+    // One unknown id must reject the whole batch before any row changes.
+    await expect(
+      archive.setPolicies(['stripchat:3', 'stripchat:404'], { autoRecord: false }),
+    ).rejects.toThrow('SUBJECT_NOT_FOUND');
+    expect((await archive.getSubject('stripchat:3'))?.autoRecord).toBe(true);
+    await archive.setGlobalRecording(false);
+    expect((await archive.listSubjects()).every((s) => !s.autoRecord)).toBe(true);
+  } finally {
+    await archive.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('allows an empty library to choose the default without enabling archived subjects', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'stv-global-empty-'));
   const archive = await openArchive({ root });

@@ -96,6 +96,22 @@ it('starts a new scope without the background notification delay', async () => {
   await Promise.resolve();
   expect(read).toHaveBeenCalledTimes(1);
 });
+it('merges a burst into one read instead of reading once per notification', async () => {
+  environment();
+  const read = vi.fn(() => Promise.resolve());
+  useSyncRefresh(['subjects'], read, true, '', { minimumIntervalMs: 1000 });
+  mount();
+  await Promise.resolve();
+  expect(read).toHaveBeenCalledTimes(1);
+  for (let index = 0; index < 8; index++) {
+    notifySubjectChange('stripchat:1', ['subjects']);
+    await vi.advanceTimersByTimeAsync(80);
+  }
+  // Eight notifications inside 640ms stay behind the interval; nothing is dropped.
+  expect(read).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(read).toHaveBeenCalledTimes(2);
+});
 it('samples optional visual updates on the existing clock and resumes after a clock correction', () => {
   environment();
   const visual = vi.fn(),

@@ -40,10 +40,17 @@ describe('refresh scroll anchoring', () => {
       60 * SUBJECT_ROW_HEIGHT + 9,
     );
   });
-  it('preserves the first visible subject and fractional offset after sorting', () => {
+  it('keeps the pixel offset instead of chasing a subject across a reorder', () => {
     const next = [...ids.slice(260), ...ids.slice(0, 260)];
     expect(reconcileRowViewport(ids, next, 10 * SUBJECT_ROW_HEIGHT + 17, height, false)).toBe(
-      50 * SUBJECT_ROW_HEIGHT + 17,
+      10 * SUBJECT_ROW_HEIGHT + 17,
+    );
+  });
+  it('follows only the shift that the membership change explains', () => {
+    // Forty rows reordered below plus one row added: the block move is not the addition.
+    const next = [...ids.slice(52, 300), ...ids.slice(0, 52), 'new'];
+    expect(reconcileRowViewport(ids, next, 60 * SUBJECT_ROW_HEIGHT + 9, height, false)).toBe(
+      60 * SUBJECT_ROW_HEIGHT + 9,
     );
   });
   it('preserves the visible anchor when membership grows', () => {

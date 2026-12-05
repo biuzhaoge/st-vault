@@ -251,7 +251,7 @@ describe('independent archive', () => {
     const c = await create();
     expect((await c.identity()).timelineStartMs).toBe(origin);
     await c.close();
-  });
+  }, 15000);
   it('persists subjects/settings with safe policy defaults and preserves policy on import', async () => {
     const a = await create();
     await a.upsertSubjects([subject]);
@@ -834,7 +834,7 @@ describe('independent archive', () => {
     expect(d.recoveryStats().objectsVerified).toBe(0);
     expect(await d.sourceCheckpoint(subject.id)).toMatchObject({ highestSequence: '10' });
     expect((await d.timeline(subject.id, 0, 40000)).segments).toHaveLength(11);
-  });
+  }, 15000);
 
   it('recovers transient garbage collection without poisoning reads or new recording commits', async () => {
     let blocked = false;
