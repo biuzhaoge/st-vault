@@ -167,12 +167,19 @@ export class EventStore {
     return true;
   }
   async expireDue(at: number): Promise<void> {
-    const rows = await this.db
+    // Same bounded, ordered admission as the previous per-row loop, in one statement:
+    // a backlog after downtime would otherwise issue up to a thousand round trips.
+    await this.db
       .prepare(
-        "SELECT h.*,s.handle FROM status_heads h JOIN subjects s ON s.id=h.subject WHERE h.active=1 AND h.event_expired=0 AND h.status!='UNKNOWN' AND h.valid_until<=? AND s.monitor=1 ORDER BY h.valid_until,h.subject LIMIT 1000",
+        `WITH due AS (
+          SELECT h.subject FROM status_heads h JOIN subjects s ON s.id=h.subject
+          WHERE h.active=1 AND h.event_expired=0 AND h.status!='UNKNOWN' AND h.valid_until<=?
+            AND s.monitor=1
+          ORDER BY h.valid_until,h.subject LIMIT 1000
+        )
+        UPDATE status_heads h SET event_expired=1 FROM due WHERE h.subject=due.subject`,
       )
-      .all<Head>(at);
-    for (const head of rows) await this.expire(head, at);
+      .run(at);
   }
   async meta(): Promise<EventMeta> {
     const row = await this.state();
