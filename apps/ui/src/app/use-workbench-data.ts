@@ -133,7 +133,10 @@ export function useWorkbenchData(
     keyVersion.current++;
     setKeyInfo(value);
   }
-  useSyncRefresh(['subjects'], (signal) => loadSubjects(false, signal));
+  // Capture transitions notify per subject; merge storms into at most two directory reads a second.
+  useSyncRefresh(['subjects'], (signal) => loadSubjects(false, signal), true, '', {
+    minimumIntervalMs: 500,
+  });
   useSyncRefresh(['keys'], loadKeys, workbenchVisible);
   const trackingDeletion =
     deletionProjections.some((entry) => entry.pendingAdmission === 'uncertain') ||
