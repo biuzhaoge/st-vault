@@ -60,6 +60,7 @@ import type { NetworkRouting } from '../network/network-routing.js';
 import { registerNetworkRouting } from './network-routing.js';
 import { registerSystem } from './system.js';
 import { deploymentTimeZone } from '../runtime/time-zone.js';
+import type { TrustProxySetting } from '../runtime/trust-proxy.js';
 import { acceptsRequestOrigin } from './request-origin.js';
 
 interface AppOptions {
@@ -85,6 +86,8 @@ interface AppOptions {
   live?: LiveProxy;
   backgroundTasks?: () => BackgroundTask[];
   ingressStats?: () => { subjects: number; retainedBytes: number; maxBytes: number };
+  /** Opt-in only: trusting a hop lets it spoof client IP and protocol. */
+  trustProxy?: TrustProxySetting;
 }
 const subjectId = z
   .string()
@@ -149,6 +152,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     logController: new Fastify.LogController({ disableRequestLogging: true }),
     genReqId: () => randomUUID(),
     bodyLimit: 512 * 1024,
+    ...(options.trustProxy === undefined ? {} : { trustProxy: options.trustProxy }),
   });
   app.addHook('onRequest', (request, reply, done) => {
     request.log.info({

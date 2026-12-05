@@ -21,6 +21,11 @@ const query = z
 
 /** Parent scope authenticates all routes; no client-supplied user identity is accepted. */
 export function registerPersonal(app: FastifyInstance, archive: ArchivePort): void {
+  // Fastify snapshots hooks per route, so this must precede the registrations below.
+  app.addHook('onSend', (request, reply, _payload, done) => {
+    if (request.url.startsWith('/api/me/')) reply.header('cache-control', 'private, no-store');
+    done();
+  });
   app.get('/api/me/favorites', async (request) => {
     const input = query.parse(request.query);
     await archiveWindows(archive, input.from, input.to);
@@ -29,9 +34,5 @@ export function registerPersonal(app: FastifyInstance, archive: ArchivePort): vo
   app.delete('/api/me/favorites/:id', async (request, reply) => {
     await archive.removeFavorite(uuid.parse((request.params as { id: string }).id));
     return reply.code(204).send();
-  });
-  app.addHook('onSend', (request, reply, _payload, done) => {
-    if (request.url.startsWith('/api/me/')) reply.header('cache-control', 'private, no-store');
-    done();
   });
 }

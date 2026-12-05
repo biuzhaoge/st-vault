@@ -1729,9 +1729,9 @@ describe('server integration boundaries', () => {
     const secondCookie = String(second.headers['set-cookie']).split(';')[0];
     expect((await get(secondCookie)).userId).toBe(identity.userId);
     expect((await get(cookie)).authenticated).toBe(false);
-    const data = (
-      await app.inject({ url: query, headers: { cookie: secondCookie } })
-    ).json<PersonalTimeline>();
+    const read = await app.inject({ url: query, headers: { cookie: secondCookie } });
+    expect(read.headers['cache-control']).toBe('private, no-store');
+    const data = read.json<PersonalTimeline>();
     expect(data.favorites[0].id).toBe(favorite.id);
     expect((await app.inject(query)).statusCode).toBe(401);
     expect(

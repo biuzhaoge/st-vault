@@ -899,16 +899,35 @@ async function observeStatus(
   });
 }
 async function disableStatus(id: string): Promise<void> {
-  const head = await one<StatusHead>('SELECT * FROM status_heads WHERE subject=?', id);
-  if (head?.active) {
-    // Monitoring ends at the policy write; never stretch an already expired lease.
-    const end = Math.max(head.last_at, Math.min(head.valid_until, Date.now()));
-    await db
-      .prepare('UPDATE status_intervals SET "end"=? WHERE subject=? AND start=?')
-      .run(end, id, head.start);
-    await db.prepare('UPDATE status_heads SET valid_until=?,active=0 WHERE subject=?').run(end, id);
-  }
-  await db.prepare("UPDATE subjects SET status='UNKNOWN' WHERE id=?").run(id);
+  await disableStatuses([id]);
+}
+/** Batch form of {@link disableStatus}; one snapshot keeps every lease end at the same write. */
+async function disableStatuses(subjects: readonly string[]): Promise<void> {
+  const ids = [...new Set(subjects)];
+  if (!ids.length) return;
+  const payload = JSON.stringify(ids);
+  await db
+    .prepare(
+      `WITH targets AS (
+        SELECT h.subject,h.start AS head_start,
+          GREATEST(h.last_at,LEAST(h.valid_until,?)) AS end_at
+        FROM status_heads h
+        WHERE h.active=1 AND h.subject IN (SELECT value FROM json_array_elements_text(?::json))
+      ), moved AS (
+        -- Trims the open interval to the same instant the lease is released.
+        -- PostgreSQL runs data-modifying CTEs exactly once even when unreferenced.
+        UPDATE status_intervals i SET "end"=t.end_at
+        FROM targets t WHERE i.subject=t.subject AND i.start=t.head_start
+      )
+      UPDATE status_heads h SET valid_until=t.end_at,active=0
+      FROM targets t WHERE h.subject=t.subject`,
+    )
+    .run(Date.now(), payload);
+  await db
+    .prepare(
+      "UPDATE subjects SET status='UNKNOWN' WHERE id IN (SELECT value FROM json_array_elements_text(?::json))",
+    )
+    .run(payload);
 }
 async function deleteJournalSegments(subject: string, segmentIds: string[]): Promise<boolean> {
   const segments = await many<DeletedSegment>(
@@ -1570,28 +1589,42 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
         'UPDATE subjects SET auto_record=?,monitor=1 WHERE id IN (SELECT s.id FROM subjects s LEFT JOIN account_subjects a ON a.subject=s.id WHERE a.following IS DISTINCT FROM 0) RETURNING id',
         enabled ? 1 : 0,
       );
-      if (!enabled) for (const { id } of rows) await units.seal(id);
-      return rows.map(({ id }) => id);
+      const ids = rows.map(({ id }) => id);
+      if (!enabled) await units.sealMany(ids);
+      return ids;
     }),
   policies: async ({ ids, patch }) =>
     await transaction(async () => {
+      // One lookup carries both admission checks; order still decides which code wins.
+      const admitted = new Map(
+        (
+          await many<{ id: string; account_following: number | null }>(
+            `SELECT s.id,a.following AS account_following FROM subjects s
+              LEFT JOIN account_subjects a ON a.subject=s.id
+              WHERE s.id IN (SELECT value FROM json_array_elements_text(?::json))`,
+            JSON.stringify(ids),
+          )
+        ).map((row) => [row.id, row.account_following]),
+      );
       for (const id of ids) {
-        await requireSubject(id);
-        if (patch.autoRecord === true && (await requireSubjectDetails(id)).account_following === 0)
-          throw Error('SUBJECT_ARCHIVED');
+        if (!admitted.has(id)) throw Error('SUBJECT_NOT_FOUND');
+        if (patch.autoRecord === true && admitted.get(id) === 0) throw Error('SUBJECT_ARCHIVED');
       }
-      for (const id of ids) {
-        if (patch.monitorEnabled !== undefined)
-          await db
-            .prepare('UPDATE subjects SET monitor=? WHERE id=?')
-            .run(patch.monitorEnabled ? 1 : 0, id);
-        if (patch.autoRecord !== undefined)
-          await db
-            .prepare('UPDATE subjects SET auto_record=? WHERE id=?')
-            .run(patch.autoRecord ? 1 : 0, id);
-        if (patch.monitorEnabled === false) await disableStatus(id);
-        if (patch.monitorEnabled === false || patch.autoRecord === false) await units.seal(id);
-      }
+      const payload = JSON.stringify(ids);
+      if (patch.monitorEnabled !== undefined)
+        await db
+          .prepare(
+            'UPDATE subjects SET monitor=? WHERE id IN (SELECT value FROM json_array_elements_text(?::json))',
+          )
+          .run(patch.monitorEnabled ? 1 : 0, payload);
+      if (patch.autoRecord !== undefined)
+        await db
+          .prepare(
+            'UPDATE subjects SET auto_record=? WHERE id IN (SELECT value FROM json_array_elements_text(?::json))',
+          )
+          .run(patch.autoRecord ? 1 : 0, payload);
+      if (patch.monitorEnabled === false) await disableStatuses(ids);
+      if (patch.monitorEnabled === false || patch.autoRecord === false) await units.sealMany(ids);
       return ids.length;
     }),
   observation: async ({ id, status, at, leaseMs, transitionAt }) => {
