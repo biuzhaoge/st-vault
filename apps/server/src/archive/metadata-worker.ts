@@ -1293,7 +1293,12 @@ let emptyDayCache: { date: string; revision: number; days: MediaTimeRange[] } | 
 const handlers: Record<string, (input: RequestInput) => unknown> = {
   emptyRecordingDays: async ({ at, from, includePendingDeletion }) => {
     const origin = personalStore.identity.timelineStartMs;
-    // Tombstones after deletion admission do not publish a new visible revision.
+    // This branch asks about physically present fragments, not the visible view:
+    // deletion admission publishes a revision, but the later physical tombstone
+    // (segments.deleted) does not, so `emptyDayCache` can never observe a date
+    // becoming physically empty. Keeping it uncached is what lets the sweep find
+    // those dates at all; the sweep is cursor-bounded and revalidates presence
+    // inside its own write transaction.
     if (includePendingDeletion)
       return await readEmptyDays(db, calendarZone, Math.max(origin, from), at);
     const revision = await currentRevision(),
