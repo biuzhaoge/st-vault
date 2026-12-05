@@ -88,6 +88,14 @@ const { readEmptyDays, pruneEmptyHistory } = (await import(
 const cleanupPending = `CASE WHEN a.following=0 AND
   ((ar.value IS NULL AND uf.value='1' AND vu.value='accepted') OR (ar.value='account_disabled' AND bu.value IS NOT NULL))
   THEN NOT ${hasSubjectFootage} ELSE false END`;
+/**
+ * Activity columns (`last_recorded`, `last_online`, `online_since`) are correlated
+ * probes and the `online_since` run walk. Measured 2026-12: a full 400-subject list
+ * costs ~12ms inside the worker, ~7ms of it activity (IPC is ~5ms), so materialising
+ * them into `subjects` would buy a few milliseconds while adding a second writer
+ * contract for every append, deletion and status transition. Callers that only need
+ * directory identity (the sync hub) pass `activity: false` and skip all of it.
+ */
 const subjectSelect = (activity = true): string => `SELECT s.*,
   ${
     activity

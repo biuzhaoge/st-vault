@@ -58,6 +58,22 @@ describe('durable event history', () => {
       await db.close();
     }
   });
+  it('reuses the last meta answer until a writer advances the counters', async () => {
+    const { db, events } = await memory();
+    try {
+      await events.observation('stripchat:1', 'fixture', 'PUBLIC', 1);
+      const empty = await events.meta();
+      expect(await events.meta()).toBe(empty);
+      await events.observation('stripchat:1', 'fixture', 'PRIVATE', 2);
+      const next = await events.meta();
+      expect(next).not.toBe(empty);
+      expect(next).toMatchObject({ latestCursor: 1, unreadCount: 1 });
+      expect((await events.ack(1)).unreadCount).toBe(0);
+      expect(await events.meta()).toMatchObject({ readCursor: 1, unreadCount: 0 });
+    } finally {
+      await db.close();
+    }
+  });
   it('filters existing internal events before pagination and unread counts using the confirmed index', async () => {
     const { db, events } = await memory();
     try {
