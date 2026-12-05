@@ -133,9 +133,10 @@ export function useWorkbenchData(
     keyVersion.current++;
     setKeyInfo(value);
   }
-  // Deliberately immediate: deferring a directory read past a filter change or a
-  // scroll lets the list restore a stale row offset (see tests/e2e/list-scroll.mjs).
-  useSyncRefresh(['subjects'], (signal) => loadSubjects(false, signal));
+  // Capture transitions notify per subject; merge storms into at most two directory reads a second.
+  useSyncRefresh(['subjects'], (signal) => loadSubjects(false, signal), true, '', {
+    minimumIntervalMs: 500,
+  });
   useSyncRefresh(['keys'], loadKeys, workbenchVisible);
   const trackingDeletion =
     deletionProjections.some((entry) => entry.pendingAdmission === 'uncertain') ||
