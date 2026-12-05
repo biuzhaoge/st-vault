@@ -34,6 +34,7 @@ export const pendingDeletionSql = `(WITH bounds AS (
       WHERE x.job=d.id AND u.subject=b.subject AND u.start<b.hi AND u."end">b.lo))
 ) THEN TRUE ELSE EXISTS(
   SELECT 1 FROM recording_units u WHERE u.subject=b.subject AND u.deleted=1
+  AND u.start>=floor(b.lo-86460000)::bigint AND u.start<ceil(b.hi)::bigint AND u."end">floor(b.lo)::bigint
   AND EXISTS(SELECT 1 FROM unit_segments m JOIN segments s ON s.id=m.segment
     WHERE m.unit=u.id AND s.deleted=0 AND s.start<b.hi AND s."end">b.lo)
 ) END FROM bounds b)`;

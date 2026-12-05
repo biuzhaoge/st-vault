@@ -1,5 +1,19 @@
 # 更新日志 · Changelog
 
+## 0.3.8
+
+### 中文
+
+- 选中历史录像时，播放器只检查与当前时间窗相交的已删除录像单元。大量历史回收记录不会拖慢无关日期的时间线。
+- 主播清理先核对已确认的取关记录，再用索引检查现存媒体与回收任务。持续录制时，截图任务复用短时主播名单，新分片仍立即进入截图发现流程。
+- 恢复巡检在后台核对已登记的文件，仅对疑似孤立的文件进入录制队列复核。磁盘繁忙时，巡检给录制和回放留出更多时间。
+
+### English
+
+- Opening an archive selection checks retired recording units within its time window. Reclaimed history from other dates no longer holds up the player timeline.
+- Subject cleanup checks accepted unfollow receipts before probing indexed media and reclamation records. The screenshot scheduler reuses the history roster while continuing to discover newly committed fragments immediately.
+- Recovery checks catalogued files in the background. Only potential orphans are rechecked under the recording queue, and recovery yields more time to recording and playback under load.
+
 ## 0.3.7
 
 ### 中文

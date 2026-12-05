@@ -4,6 +4,8 @@ import type { TestPostgresServer } from '../database/postgres.test-support.js';
 import { beforeAll, afterAll } from 'vitest';
 import { expect, it } from 'vitest';
 import { hasMediaSql, liveObjectsSql, liveObjectsIndexSql } from './object-queries.js';
+import { initializeCatalogSchema } from '../database/catalog-schema.js';
+import { acceptedCleanupSql } from './unfollowed-subjects.js';
 
 let postgres: TestPostgresServer;
 beforeAll(async () => {
@@ -11,6 +13,48 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await postgres.close();
+});
+
+it('keeps cleanup eligibility reads bounded after a large archive has been reclaimed', async () => {
+  const db = await openTestDatabase();
+  try {
+    await initializeCatalogSchema(db, 0);
+    await db.exec(`INSERT INTO subjects(id,provider_id,handle)
+      SELECT 's'||n,n,'user'||n FROM generate_series(1,80)n;
+      INSERT INTO account_subjects SELECT id,(provider_id>4)::int FROM subjects;
+      INSERT INTO settings SELECT 'archive.unfollowed.'||id,'1' FROM subjects WHERE provider_id<=4;
+      INSERT INTO settings SELECT 'archive.verified-unfollow.'||id,'accepted' FROM subjects WHERE provider_id<=4;
+      INSERT INTO objects(id,subject,filename,bytes,hash,kind,deleted,gc_done)
+      SELECT 'o'||n,'s1','',1,'h'||n,'fragment',1,1 FROM generate_series(1,20000)n;
+      INSERT INTO objects(id,subject,filename,bytes,hash,kind,deleted,gc_done)
+      SELECT 'v'||n,'s'||(5+n%76),'',1,'h'||n,'fragment',0,0 FROM generate_series(1,20000)n;
+      INSERT INTO objects(id,subject,filename,bytes,hash,kind,deleted,gc_done) VALUES
+        ('live','s2','',1,'h','fragment',0,0),('gc','s3','',1,'h','init',1,0);
+      INSERT INTO segments(id,subject,epoch,sequence,media,deleted,json)
+      VALUES('seg','s4','e','1','live',0,'{}');
+      INSERT INTO segments(id,subject,epoch,sequence,media,deleted,json)
+      SELECT id,subject,'e',id,id,deleted,'{}' FROM objects WHERE id LIKE 'o%' OR id LIKE 'v%';
+      ANALYZE subjects; ANALYZE account_subjects; ANALYZE settings; ANALYZE objects; ANALYZE segments`);
+    expect(await db.prepare(acceptedCleanupSql).all(0, 32)).toEqual([{ id: 's1', providerId: 1 }]);
+    const mediaBlocks = async () => {
+      const rows = await db
+        .prepare('EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ' + acceptedCleanupSql)
+        .all(0, 32);
+      return planNodes(rows).reduce((total, node) => {
+        if (!['objects', 'segments'].includes(node['Relation Name'] ?? '')) return total;
+        const measured = node as typeof node & {
+          'Shared Hit Blocks': number;
+          'Shared Read Blocks': number;
+        };
+        return total + measured['Shared Hit Blocks'] + measured['Shared Read Blocks'];
+      }, 0);
+    };
+    expect(await mediaBlocks()).toBeLessThan(64);
+    await db.exec("DELETE FROM settings WHERE value='accepted'");
+    expect(await mediaBlocks()).toBe(0);
+  } finally {
+    await db.close();
+  }
 });
 
 async function fixture() {
