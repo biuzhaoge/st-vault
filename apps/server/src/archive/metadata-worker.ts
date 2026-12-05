@@ -189,6 +189,8 @@ interface RequestInput {
   stepMs: DirectoryStepMs;
   protection?: string[];
   includePendingDeletion?: boolean;
+  /** Identifies one resumable physical empty-day sweep; a new id recomputes. */
+  sweep?: number;
   enabled: boolean;
   excludedSubjects?: string[];
   commandId?: string;
@@ -1290,8 +1292,13 @@ const calendarDate = new Intl.DateTimeFormat('en-CA', {
   dateStyle: 'short',
 });
 let emptyDayCache: { date: string; revision: number; days: MediaTimeRange[] } | undefined;
+/** The physical sweep snapshot is only reused inside one sweep and only while no
+ * visible media change landed; it never outlives the drain that asked for it. */
+let physicalSweep:
+  | { sweep: number; date: string; floor: number; revision: number; days: MediaTimeRange[] }
+  | undefined;
 const handlers: Record<string, (input: RequestInput) => unknown> = {
-  emptyRecordingDays: async ({ at, from, includePendingDeletion }) => {
+  emptyRecordingDays: async ({ at, from, includePendingDeletion, sweep }) => {
     const origin = personalStore.identity.timelineStartMs;
     // This branch asks about physically present fragments, not the visible view:
     // deletion admission publishes a revision, but the later physical tombstone
@@ -1299,8 +1306,22 @@ const handlers: Record<string, (input: RequestInput) => unknown> = {
     // becoming physically empty. Keeping it uncached is what lets the sweep find
     // those dates at all; the sweep is cursor-bounded and revalidates presence
     // inside its own write transaction.
-    if (includePendingDeletion)
-      return await readEmptyDays(db, calendarZone, Math.max(origin, from), at);
+    if (includePendingDeletion) {
+      const floor = Math.max(origin, from),
+        date = calendarDate.format(at),
+        revision = await currentRevision();
+      if (
+        sweep !== undefined &&
+        physicalSweep?.sweep === sweep &&
+        physicalSweep.date === date &&
+        physicalSweep.floor === floor &&
+        physicalSweep.revision === revision
+      )
+        return physicalSweep.days;
+      const days = await readEmptyDays(db, calendarZone, floor, at);
+      if (sweep !== undefined) physicalSweep = { sweep, date, floor, revision, days };
+      return days;
+    }
     const revision = await currentRevision(),
       date = calendarDate.format(at);
     if (

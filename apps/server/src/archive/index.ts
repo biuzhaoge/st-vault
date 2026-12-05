@@ -1,4 +1,5 @@
 import { CalendarRead } from './calendar-read.js';
+import { EmptyDaySweep } from './empty-day-sweep.js';
 import { deploymentTimeZone } from '../runtime/time-zone.js';
 import type { MediaPressure } from '../runtime/media-pressure.js';
 import type { UnitSeenEvidence } from '@st-vault/api-schema';
@@ -328,6 +329,7 @@ class Archive implements ArchiveHandle {
   private readonly files: MediaObjectStore;
   private readonly backgroundConcurrency: number;
   private readonly calendarRead = new CalendarRead(deploymentTimeZone());
+  private readonly emptyDaySweep = new EmptyDaySweep();
   private readonly favoriteListeners = new Set<(commit: FavoriteCommit) => void>();
   private readonly mediaListeners = new Set<(change: MediaChange) => void>();
   subscribeMedia(listener: (change: MediaChange) => void): () => void {
@@ -1997,6 +1999,7 @@ class Archive implements ArchiveHandle {
     });
   }
   pruneEmptyDays(at: number, from = 0): Promise<number | null> {
+    const sweep = this.emptyDaySweep.enter(from);
     return this.run(() =>
       this.withBackgroundReads(async () => {
         // Give fragments finishing around midnight a chance to reach the archive.
@@ -2004,11 +2007,13 @@ class Archive implements ArchiveHandle {
           at: at - EMPTY_DAY_SETTLE_MS,
           from,
           includePendingDeletion: true,
+          sweep,
         });
         let remaining = 8;
         for (const range of empty) {
           if (!remaining) return range.fromMs;
-          // Spend the same transaction budget on a single busy date as on several small ones.
+          // Resuming must not spend the budget revalidating ranges this sweep already emptied.
+          if (this.emptyDaySweep.includes(range.fromMs)) continue;
           for (;;) {
             remaining--;
             const more = await this.db.call<boolean>('pruneEmptyHistory', {
@@ -2018,6 +2023,7 @@ class Archive implements ArchiveHandle {
             if (!more) break;
             if (!remaining) return range.fromMs;
           }
+          this.emptyDaySweep.mark(range.fromMs);
         }
         return null;
       }),
