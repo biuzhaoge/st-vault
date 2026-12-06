@@ -61,7 +61,7 @@
 
 退出监控墙时，客户端将同时关闭的会话合并到 `POST /api/live/close`，请求体为 `{sessionIds}`，每批最多 64 个 ID。新标签页接管时由服务端直接回收旧标签页的全部会话。
 
-目录调用 `GET /api/workbench` 时指定 `overview=1`。一天视图使用 15 分钟索引，二至三天使用 30 分钟索引，四至七天使用一小时索引。局部刷新通过 `from`、`to` 限定时段，并以 `stepMs=900000|1800000|3600000` 保持原视图精度。每行响应仅更新本次时段。`pendingRanges` 标记尚无结果的区域，`refreshRanges` 包含所有需要重读的区域，省略时等同于 `pendingRanges`。重建中的区域保留上次画面；确认就绪的空结果会清除旧画面。聚焦视图省略 `overview` 和 `stepMs`，沿用请求指定的精度，上限为 720 格。
+目录调用 `GET /api/workbench` 时指定 `overview=1`。一天视图使用 15 分钟索引，二至三天使用 30 分钟索引，四至七天使用一小时索引。局部刷新通过 `from`、`to` 限定时段，并以 `stepMs=900000|1800000|3600000` 保持原视图精度。每行响应仅更新本次时段。`pendingRanges` 标记尚无结果的区域，`refreshRanges` 包含所有需要重读的区域，省略时等同于 `pendingRanges`。重建中的区域保留上次画面；确认就绪的空结果会清除旧画面。聚焦视图省略 `overview` 和 `stepMs`，沿用请求指定的精度，上限为 720 格。请求时段超出索引格数预算时，服务端保留预算内最近的完整时间格，`coverage.fromMs` 即实际起点。
 
 `POST /api/playback` 的 `gapPolicy` 支持 report、next、previous 和 next-or-previous。删除后重建使用 next-or-previous：先根据现存完整单元收缩指定范围，在范围内优先后续画面，游标超出剩余尾部时定位到最后可用时刻；没有后续画面时允许前一段。指定 unitId 的读取仍严格按单元身份定位，不替换为其他单元。固定范围为空返回409 coverage_gap，客户端直接呈现原选区为空，不再查范围外的边界。普通 next 请求仍不回退，防止录像续播在末尾循环。
 

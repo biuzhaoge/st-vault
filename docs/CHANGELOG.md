@@ -7,12 +7,16 @@
 - 选中历史录像时，播放器只检查与当前时间窗相交的已删除录像单元。大量历史回收记录不会拖慢无关日期的时间线。
 - 主播清理先核对已确认的取关记录，再用索引检查现存媒体与回收任务。持续录制时，截图任务复用短时主播名单，新分片仍立即进入截图发现流程。
 - 恢复巡检在后台核对已登记的文件，仅对疑似孤立的文件进入录制队列复核。磁盘繁忙时，巡检给录制和回放留出更多时间。
+- 八天概览窗口不再因索引格数上限直接失败：目录视图超出预算时保留最近的完整时间格，主播列表照常显示。
+- 同一份主播名单的并发读取合并为一次查询，页面刷新、录制巡检与截图调度不再各自重复发起重量查询。
 
 ### English
 
 - Opening an archive selection checks retired recording units within its time window. Reclaimed history from other dates no longer holds up the player timeline.
 - Subject cleanup checks accepted unfollow receipts before probing indexed media and reclamation records. The screenshot scheduler reuses the history roster while continuing to discover newly committed fragments immediately.
 - Recovery checks catalogued files in the background. Only potential orphans are rechecked under the recording queue, and recovery yields more time to recording and playback under load.
+- An eight day overview window no longer fails at the tile budget: the directory keeps the newest whole tiles inside the budget so the broadcaster list still renders.
+- Concurrent reads of one subject roster share a single query, so page refreshes, capture sweeps and screenshot scheduling stop repeating the same heavy read.
 
 ## 0.3.7
 

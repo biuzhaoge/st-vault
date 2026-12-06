@@ -542,3 +542,34 @@ it('skips unchanged profile writers while processing changed members of the same
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('shares one subject roster read across a concurrent burst and releases it once settled', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-subject-read-sharing-'));
+  const archive = await openArchive({ root });
+  const roster = () => archive.listSubjects({ activity: false });
+  const quiet = () => archive.getSubject('stripchat:7', { activity: false });
+  try {
+    await archive.upsertSubjects([{ id: 'stripchat:7', providerId: 7, handle: 'seven' }]);
+    const [first, second] = await Promise.all([roster(), roster()]);
+    expect(second).toBe(first);
+    expect(await roster()).not.toBe(first);
+
+    const [one, two] = await Promise.all([quiet(), quiet()]);
+    expect(two).toBe(one);
+    expect(await quiet()).not.toBe(one);
+
+    const [sameSubject, withActivity] = await Promise.all([
+      quiet(),
+      archive.getSubject('stripchat:7'),
+    ]);
+    expect(withActivity).not.toBe(sameSubject);
+    const [clean, includingCleanup] = await Promise.all([
+      roster(),
+      archive.listSubjects({ activity: false, includeCleanup: true }),
+    ]);
+    expect(includingCleanup).not.toBe(clean);
+  } finally {
+    await archive.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
