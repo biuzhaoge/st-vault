@@ -9,6 +9,8 @@
 - 恢复巡检在后台核对已登记的文件，仅对疑似孤立的文件进入录制队列复核。磁盘繁忙时，巡检给录制和回放留出更多时间。
 - 八天概览窗口不再因索引格数上限直接失败：目录视图超出预算时保留最近的完整时间格，主播列表照常显示。
 - 同一份主播名单的并发读取合并为一次查询，页面刷新、录制巡检与截图调度不再各自重复发起重量查询。
+- 运行时镜像缩小约 60 MB（531 MB → 471 MB）：界面依赖不再进入生产安装，Node 二进制去掉调试符号，依赖去重后只保留一份。
+- 部署模板改名为 `compose.yaml`（Docker Compose 推荐名），架构文档改名为 `ARCHITECTURE*.md`，仓库内引用同步更新。
 
 ### English
 
@@ -17,6 +19,8 @@
 - Recovery checks catalogued files in the background. Only potential orphans are rechecked under the recording queue, and recovery yields more time to recording and playback under load.
 - An eight day overview window no longer fails at the tile budget: the directory keeps the newest whole tiles inside the budget so the broadcaster list still renders.
 - Concurrent reads of one subject roster share a single query, so page refreshes, capture sweeps and screenshot scheduling stop repeating the same heavy read.
+- The runtime image shrank by about 60 MB (531 MB → 471 MB): UI dependencies no longer enter the production install, the bundled Node binary is stripped, and deduplicated dependencies land once.
+- The deployment template is now `compose.yaml` (the name Docker Compose recommends) and the architecture documents are `ARCHITECTURE*.md`; references across the repository were updated with them.
 
 ## 0.3.7
 
