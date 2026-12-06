@@ -59,7 +59,7 @@ GitHub hosts the source and release notes. Docker Hub distributes verified image
 
 ### Docker Compose
 
-Save this as `compose.yml` and run the command from the same directory. You can also download the [same template](compose.yml) from the repository.
+Save this as `compose.yaml` and run the command from the same directory. You can also download the [same template](compose.yaml) from the repository.
 
 ```yaml
 name: st-vault
@@ -156,7 +156,7 @@ Stop the container before backing up all of `data` (including `postgres`), `medi
 - Recordings preserve the source without improving its quality. Screenshots use background software decoding and catch up when queued; there is no GPU dependency.
 - One administrator can operate one active workbench tab at a time. A library has one writer instance. Deletion is irreversible; keep backups.
 
-[Architecture and storage](docs/architecture.en.md) · [API](docs/api.en.md) · [Maintenance guide](docs/CONTRIBUTING.en.md)
+[Architecture and storage](docs/ARCHITECTURE.en.md) · [API](docs/api.en.md) · [Maintenance guide](docs/CONTRIBUTING.en.md)
 
 ## Rights and disclaimer
 

@@ -2,7 +2,7 @@
 
 **简体中文** · [English](CONTRIBUTING.en.md)
 
-本指南介绍构建、测试、发布与恢复。使用方法和接口见[使用手册](../README.md)、[架构](architecture.md)和 [API](api.md)。
+本指南介绍构建、测试、发布与恢复。使用方法和接口见[使用手册](../README.md)、[架构](ARCHITECTURE.md)和 [API](api.md)。
 
 安全问题按[安全说明](SECURITY.md)私密反馈。
 
@@ -20,7 +20,7 @@
 | ------------------------- | ---------------------------------------------------------------------------------------- |
 | `apps/server`、`apps/ui`  | 服务端与前端；测试与所属模块相邻                                                         |
 | `packages/api-schema`     | 共用类型与请求约束                                                                       |
-| `compose.yml`、`deploy`   | 用户部署模板、开发覆盖配置、Dockerfile 和 FFmpeg 构建                                    |
+| `compose.yaml`、`deploy`  | 用户部署模板、开发覆盖配置、Dockerfile 和 FFmpeg 构建                                    |
 | `scripts`                 | 构建/检查入口；benchmarks 为性能实验，diagnostics 为显式网络诊断，maintenance 为历史迁移 |
 | `tests`                   | e2e 合成浏览器场景、runtime 运行探针、deployment 生命周期验证                            |
 | `docs`                    | 全部说明文档，无按开发阶段划分的子目录                                                   |
@@ -70,7 +70,7 @@ docker run --rm --network none --shm-size=1g st-vault:qa npm run test:browser --
 本地候选镜像通过独立数据环境启动检查后，才用开发 override 部署：
 
 ```sh
-docker compose -f compose.yml -f deploy/compose.build.yml up -d --build
+docker compose -f compose.yaml -f deploy/compose.build.yml up -d --build
 ```
 
 生产镜像生命周期验证使用 [lifecycle.ps1](../tests/deployment/lifecycle.ps1)，不连接正式数据。清理仅限已确认不用的验证产物和 Docker 资源；正式 data/media、必要回退备份与匹配镜像不能作为缓存删除。

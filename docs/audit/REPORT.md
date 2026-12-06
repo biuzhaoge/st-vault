@@ -55,12 +55,12 @@ scripts/                 build-release, run-browser-tests, benchmarks, diagnosti
 tests/                   deployment, e2e/support, fixtures, performance, runtime, support
 docs/                    中英文用户与维护文档、assets、audit
 licenses/                分发许可
-compose.yml              单实例应用与媒体/数据挂载
+compose.yaml              单实例应用与媒体/数据挂载
 ```
 
 ### 正常入口与三条调用链
 
-容器中 `npm run build` 生成 build（含 UI dist）。`npm run dev`、`npm run dev:ui` 分别启动后端和 Vite；`npm start` 启动已编译的应用。生产镜像 CMD 先运行监督进程，另含数据库初始化与降权。质量门禁为 `npm run check`，定向入口有 `npm run lint`、`npm run typecheck`、`npm test` 和 `npm run test:browser`。Compose 正式启动命令为 `docker compose up -d`。[根清单](../../package.json#L11) · [Docker CMD](../../deploy/Dockerfile) · [配置](../../compose.yml)
+容器中 `npm run build` 生成 build（含 UI dist）。`npm run dev`、`npm run dev:ui` 分别启动后端和 Vite；`npm start` 启动已编译的应用。生产镜像 CMD 先运行监督进程，另含数据库初始化与降权。质量门禁为 `npm run check`，定向入口有 `npm run lint`、`npm run typecheck`、`npm test` 和 `npm run test:browser`。Compose 正式启动命令为 `docker compose up -d`。[根清单](../../package.json#L11) · [Docker CMD](../../deploy/Dockerfile) · [配置](../../compose.yaml)
 
 1. **管理员修改全局录制。** 设置操作进入 PUT recording-default → 统一会话和 Origin 校验 → 归档门面 → 元数据 Worker 在写事务内持久化默认值及目标行 → 事务返回实际目标 ID → 通知录制调度器并协调会话。响应与后续异步录制各有独立可观察结果。[HTTP](../../apps/server/src/http/app.ts#L584) · [归档门面](../../apps/server/src/archive/index.ts#L530) · [写事务](../../apps/server/src/archive/metadata-worker.ts#L1288)
 2. **旧库截图任务恢复。** 监督进程先迁移旧 SQLite → 重建派生统计 → 截图队列把中断的 running 放回 pending → 带 claim token 认领 → FFmpeg 渲染、校验、发布文件 → 以相同 claim 更新 done 和计数。重启后可从管理员接口读取成品 JPEG。[启动](../../apps/server/src/deploy/start.ts#L65) · [迁移](../../apps/server/src/database/migrate-deployment.ts#L259) · [统计](../../apps/server/src/previews/job-statistics.ts#L17) · [认领](../../apps/server/src/previews/jobs.ts#L906) · [条件完成](../../apps/server/src/previews/jobs.ts#L1000)

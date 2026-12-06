@@ -147,7 +147,7 @@ export function renderOverview({ version, chinese, english, compose }) {
     `[简体中文](${github}/blob/main/README.md) · [English](${github}/blob/main/README.en.md) · [更新日志 / Releases](${github}/releases)`,
     `![ST-Vault 工作台 / Workbench](https://raw.githubusercontent.com/${image}/main/docs/assets/screenshots/workbench.png)`,
     '## 部署 / Deploy',
-    '将下列内容保存为 `compose.yml`，再执行 `docker compose up -d`。\nSave as `compose.yml`, then run `docker compose up -d`.',
+    '将下列内容保存为 `compose.yaml`，再执行 `docker compose up -d`。\nSave as `compose.yaml`, then run `docker compose up -d`.',
     `\`\`\`yaml\n${compose.trim()}\n\`\`\``,
     `## 当前版本 / Current release · ${version}`,
     `\`${image}:${version}\` · \`linux/amd64\` · \`linux/arm64\``,
@@ -182,7 +182,7 @@ async function main() {
           version: process.env.VERSION,
           chinese: read('README.md'),
           english: read('README.en.md'),
-          compose: read('compose.yml'),
+          compose: read('compose.yaml'),
         }),
       );
       break;

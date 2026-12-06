@@ -32,7 +32,7 @@
 - `deploy/Dockerfile`：
   - 新增 `node-strip` 阶段，复用 `media-build-tools` 的 binutils 对 Node 执行 `strip --strip-all`；`postgres-system` 改为复制裁剪后的 Node。
   - `production-deps` 改为根工作区单次 `npm ci --omit=dev --ignore-scripts`；`runtime` 只复制一个 `/work/node_modules/`。
-- `docs/architecture.md`、`docs/architecture.en.md`、`docs/audit/dependencies.md`：同步构建时/运行时依赖边界说明，并标注依赖审计表为改动前的快照。
+- `docs/ARCHITECTURE.md`、`docs/ARCHITECTURE.en.md`、`docs/audit/dependencies.md`：同步构建时/运行时依赖边界说明，并标注依赖审计表为改动前的快照。
 
 ## 验证记录
 

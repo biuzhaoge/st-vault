@@ -1,6 +1,6 @@
 param(
   [string]$Image = 'st-vault:local',
-  [string]$ComposeFile = 'compose.yml',
+  [string]$ComposeFile = 'compose.yaml',
   [ValidateSet('linux/amd64', 'linux/arm64')]
   [string]$Platform
 )

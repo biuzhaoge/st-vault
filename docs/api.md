@@ -101,7 +101,7 @@
 
 `deletionJobs` 与 `GET /api/media-deletions` 返回的任务列表格式相同，包含所有已获名额的在途任务、最多 20 项最早等待名额的任务和最多 20 项最新终态任务。`deletionWaiting` 为等待名额的完整数量。空数组表示没有任务，`null` 表示状态暂时不可用。客户端可用独立接口恢复读取，或在删除提交的响应丢失时按命令 ID 立即核验。
 
-状态读取不启动任务，不扫描整个录像或截图历史。某个观测源失败时保留其他源的结果，该任务以 `task_status_unavailable` 标记；同一失败周期只记录一次诊断及一次恢复事件。浏览器复用统一时钟和 SSE 失效更新，不为状态面板建立额外轮询。具体任务见[后台任务参考](architecture.md#并行与任务调度)。
+状态读取不启动任务，不扫描整个录像或截图历史。某个观测源失败时保留其他源的结果，该任务以 `task_status_unavailable` 标记；同一失败周期只记录一次诊断及一次恢复事件。浏览器复用统一时钟和 SSE 失效更新，不为状态面板建立额外轮询。具体任务见[后台任务参考](ARCHITECTURE.md#并行与任务调度)。
 
 ## 批量喜欢与删除
 
@@ -109,7 +109,7 @@
 
 `POST /api/subjects/:id/unit-seen` 接收 `{evidence:[{unitId,toMs}]}`（1–100 项），将该主播可见单元的 `seen_to` 单调推进到已展示边界，并截断至已提交媒体终点，返回 `{changed}`。截图加载成功且首次进入前台截图区的可视范围时，记录界面当时已知的落盘末端。预取和悬浮预览不产生已看记录。已经展示的图片不会因单元增长、封口或元数据刷新而自动追加已看范围，旧请求不能回退边界。`unit_seen_ranges` 经媒体库持久日志保存，不修改喜欢 revision，不参与保留保护。覆盖响应的 `seenSpans` 汇总已看前缀。有已看证据时还返回 `unreadSpans`，汇总未看后缀；空数组表示窗口内没有未看的录像覆盖。两种投影均按桶限制数量，同一桶可以同时包含已看和未看区间。时间线分别绘制两种覆盖，空档保持空白。这些投影仅供显示。客户端使用独立 `seen` 通知刷新时间线，避免重载截图目录；其他客户端沿统一心跳读取。
 
-网页删除统一使用 `POST /api/subjects/:id/deletion-intents`，提交 `{commandId,target}`。`commandId` 为 UUID；target 共同包含 `fromMs,toMs`，并按 kind 指定 `units + unitIds`、`selection + selectionId/patch` 或 `range + mode(all/unliked)/baseSelectionId/patch`。202 表示意图已写入媒体库日志，准备和删除均由后台接手，逻辑隐藏即刻生效。相同键与同一目标返回原任务；不同目标复用键返回409。`GET /api/media-deletions` 同步 waiting/preparing/queued/running/retry/completed/failed、phase、scannedUnits、selectedUnits和删除版本，等待与准备阶段可以没有已知总量。见[持久命令](architecture.md#录像单元与前端一致性)。
+网页删除统一使用 `POST /api/subjects/:id/deletion-intents`，提交 `{commandId,target}`。`commandId` 为 UUID；target 共同包含 `fromMs,toMs`，并按 kind 指定 `units + unitIds`、`selection + selectionId/patch` 或 `range + mode(all/unliked)/baseSelectionId/patch`。202 表示意图已写入媒体库日志，准备和删除均由后台接手，逻辑隐藏即刻生效。相同键与同一目标返回原任务；不同目标复用键返回409。`GET /api/media-deletions` 同步 waiting/preparing/queued/running/retry/completed/failed、phase、scannedUnits、selectedUnits和删除版本，等待与准备阶段可以没有已知总量。见[持久命令](ARCHITECTURE.md#录像单元与前端一致性)。
 
 归档为准备和回收保留 64 个在途名额。名额用完时，已确认的请求仍持久入队，返回 202 和 `waiting` 状态。名额释放后按入队顺序自动补位，进程重启后继续处理原任务。遇到归档读取繁忙时，同一任务会退避重试。
 

@@ -2,7 +2,7 @@
 
 [简体中文](CONTRIBUTING.md) · **English**
 
-This guide covers building, testing, releasing and recovering the project. See the [user guide](../README.en.md), [architecture](architecture.en.md) and [API](api.en.md) for usage and interfaces.
+This guide covers building, testing, releasing and recovering the project. See the [user guide](../README.en.md), [architecture](ARCHITECTURE.en.md) and [API](api.en.md) for usage and interfaces.
 
 Report security issues privately as described in the [security policy](SECURITY.en.md).
 
@@ -20,7 +20,7 @@ Several merged changes can ship in one release. Branches and PRs follow [GitHub 
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `apps/server`, `apps/ui`  | Server and UI, with tests alongside their modules                                                                               |
 | `packages/api-schema`     | Shared types and request contracts                                                                                              |
-| `compose.yml`, `deploy`   | User deployment template, development override, Dockerfile and FFmpeg build                                                     |
+| `compose.yaml`, `deploy`  | User deployment template, development override, Dockerfile and FFmpeg build                                                     |
 | `scripts`                 | Build/check entry points; benchmarks for experiments, diagnostics for explicit network probes, maintenance for legacy migration |
 | `tests`                   | Synthetic e2e scenarios, runtime probes and deployment lifecycle validation                                                     |
 | `docs`                    | All guides and translations, without development-phase subdirectories                                                           |
@@ -70,7 +70,7 @@ For source-only iteration, mount the relevant `src` read-only into QA. Do not mo
 After testing the candidate runtime with independent data, local developer deployment uses the override:
 
 ```sh
-docker compose -f compose.yml -f deploy/compose.build.yml up -d --build
+docker compose -f compose.yaml -f deploy/compose.build.yml up -d --build
 ```
 
 [lifecycle.ps1](../tests/deployment/lifecycle.ps1) tests runtime startup and shutdown against the Compose template using disposable volumes.

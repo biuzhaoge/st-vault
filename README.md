@@ -59,7 +59,7 @@ GitHub 保存源码和正式发布说明，Docker Hub 提供经验证的镜像�
 
 ### Docker Compose
 
-把下面的内容保存为 `compose.yml`，在同一目录执行启动命令。也可以直接下载仓库里的[同一份模板](compose.yml)。
+把下面的内容保存为 `compose.yaml`，在同一目录执行启动命令。也可以直接下载仓库里的[同一份模板](compose.yaml)。
 
 ```yaml
 name: st-vault
@@ -156,7 +156,7 @@ docker run -d --name st-vault --restart unless-stopped \
 - 原流保存，不提升源画质；截图后台软件解码，积压时继续追赶，没有 GPU 依赖。
 - 单管理员、同时一个活动标签页。数据目录由单实例独占，删除不可撤销，请备份。
 
-[架构与存储](docs/architecture.md) · [API](docs/api.md) · [维护说明](docs/CONTRIBUTING.md)
+[架构与存储](docs/ARCHITECTURE.md) · [API](docs/api.md) · [维护说明](docs/CONTRIBUTING.md)
 
 ## 权利与免责声明
 

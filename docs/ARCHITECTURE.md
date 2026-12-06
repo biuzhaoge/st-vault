@@ -1,6 +1,6 @@
 # 架构与存储
 
-**简体中文** · [English](architecture.en.md)
+**简体中文** · [English](ARCHITECTURE.en.md)
 
 ST-Vault 面向单管理员，同时只允许一个活动工作台标签页。React/Vite 工作台通过 REST 与 SSE 连接 Fastify；单容器内运行 Node、PostgreSQL 18 和截图用的 FFmpeg。生产镜像没有浏览器、GPU 解码组件或自动密钥提取器。版本和依赖以 [package-lock.json](../package-lock.json) 与 [Dockerfile](../deploy/Dockerfile) 为准。UI 依赖由 Vite 编译进静态产物，属于构建时依赖；生产镜像只在根工作区安装一次服务端与契约包的运行时依赖。
 
