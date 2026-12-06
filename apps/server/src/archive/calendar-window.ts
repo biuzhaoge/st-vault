@@ -30,6 +30,20 @@ export function sampleRanges(ranges: MediaTimeRange[], buckets: number) {
   });
 }
 
+/** A tile budget is measured in whole steps, so the newest tiles survive and the
+ * window the caller reads back never reaches into the dropped oldest time. */
+export function retainRecent(ranges: MediaTimeRange[], limitMs: number): MediaTimeRange[] {
+  const retained: MediaTimeRange[] = [];
+  let remaining = limitMs;
+  for (const { fromMs, toMs } of [...ranges].sort((a, b) => a.fromMs - b.fromMs).reverse()) {
+    if (remaining <= 0) break;
+    const first = Math.max(fromMs, toMs - remaining);
+    if (first < toMs) retained.push({ fromMs: first, toMs });
+    remaining -= toMs - first;
+  }
+  return retained.reverse();
+}
+
 /** A longer UTC window needs server-side proof that it has a bounded amount of visible time. */
 export async function archiveWindows(
   archive: CalendarArchive,

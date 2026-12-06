@@ -13,7 +13,7 @@ import { PersonalStore } from './personal-store.js';
 import { openArchive } from './index.js';
 import type { ArchiveHandle } from './index.js';
 import { firstStatusPageSql, readStatusHistory } from './status-history.js';
-import type { PublicStatus } from '@st-vault/api-schema';
+import { MAX_DIRECTORY_BUCKETS, type PublicStatus } from '@st-vault/api-schema';
 
 let postgres: TestPostgresServer;
 beforeAll(async () => {
@@ -55,9 +55,31 @@ describe('durable bounded status history', () => {
       },
       { timeout: 10000, interval: 100 },
     );
-    await expect(
-      archive.workbenchRows([id], 0, 7 * 86400000, 180, [], undefined, undefined, 900000),
-    ).rejects.toThrow('INVALID_COVERAGE_WINDOW');
+    const narrow = await archive.workbenchRows(
+      [id],
+      0,
+      7 * 86400000,
+      180,
+      [],
+      undefined,
+      undefined,
+      900000,
+    );
+    expect(narrow.stepMs).toBe(900000);
+    expect(narrow.rows[0].coverage).toMatchObject({
+      fromMs: 7 * 86400000 - MAX_DIRECTORY_BUCKETS * 900000,
+      toMs: 7 * 86400000,
+    });
+  });
+  it('paints the newest tiles of an eight day overview instead of rejecting the window', async () => {
+    const { archive } = await create();
+    const result = await archive.workbenchRows([id], 0, 8 * 86400000, 168, []);
+    expect(result.stepMs).toBe(3600000);
+    expect(result.rows[0].coverage).toMatchObject({
+      fromMs: 8 * 86400000 - MAX_DIRECTORY_BUCKETS * 3600000,
+      toMs: 8 * 86400000,
+    });
+    expect(result.rows[0].status.buckets.length).toBeLessThanOrEqual(MAX_DIRECTORY_BUCKETS);
   });
   it('shares a single bucket budget across seven disjoint recording dates', async () => {
     const { archive } = await create();

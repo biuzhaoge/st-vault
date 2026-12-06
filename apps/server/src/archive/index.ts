@@ -71,6 +71,7 @@ import {
   archiveWindows,
   EMPTY_DAY_SETTLE_MS,
   MEDIA_WINDOW_MS,
+  retainRecent,
   WORKBENCH_WINDOW_MS,
 } from './calendar-window.js';
 
@@ -1340,21 +1341,23 @@ class Archive implements ArchiveHandle {
           ? await archiveWindows(this, from, to, WORKBENCH_WINDOW_MS, signal)
           : [{ fromMs: from, toMs: to }]);
       if (to > 8640000000000000) failure('INVALID_TIME_WINDOW');
-      const duration = ranges.reduce((sum, r) => sum + r.toMs - r.fromMs, 0);
       const stepMs = requestedStep ?? directoryStepMs(this.calendarRead.visibleDays(ranges));
+      // An eight day window at the coarsest tile is wider than the published budget, so the
+      // overview keeps the newest whole tiles instead of rejecting a window it can partially paint.
+      const analyzed = retainRecent(ranges, MAX_DIRECTORY_BUCKETS * stepMs);
+      const duration = analyzed.reduce((sum, r) => sum + r.toMs - r.fromMs, 0);
       const cells = Math.max(1, Math.ceil(duration / stepMs));
-      if (cells > MAX_DIRECTORY_BUCKETS) failure('INVALID_COVERAGE_WINDOW');
       const protectedIds = protection.filter((id) => ids.includes(id));
       if (protectedIds.length) this.unitIndex.start();
       return this.db.read<DirectoryBatch>(
         'workbenchRows',
         {
           ids,
-          from,
+          from: analyzed[0]?.fromMs ?? from,
           to,
           buckets: Math.min(buckets, cells),
           protection: protectedIds,
-          ranges,
+          ranges: analyzed,
           stepMs,
         },
         signal,
