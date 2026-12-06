@@ -8,11 +8,11 @@ Report security issues privately as described in the [security policy](SECURITY.
 
 ## Everyday maintenance
 
-1. Define the problem and an observable outcome. Open an issue when work needs tracking across sessions. A small fix can be described in its PR.
-2. Start one short-lived branch per change from the latest `main`. If another task has uncommitted changes, use a separate Git worktree. Reproduce bugs with a failing test, make the change, run the affected cases and update the relevant documentation.
-3. Run the applicable local checks below before pushing. Open a PR against `main` describing the behavior, actual test results and risks. Review the final diff and CI on the latest revision, address feedback, merge, then remove the merged branch. A local preview request ends with local acceptance.
+1. Define the problem and an observable outcome. Open an issue when work needs tracking across sessions. A small fix is described in its commit message.
+2. Commit each independent change directly to `main`. If another task has uncommitted changes, use a separate Git worktree. Reproduce bugs with a failing test, make the change, run the affected cases and update the relevant documentation.
+3. Run the applicable local checks below before pushing. Write the behavior, actual test results and risks into the commit message, then check CI on the latest revision. Use a short-lived branch and a PR when a change needs another reviewer or cross-task discussion; address feedback, merge and remove the branch. A local preview request ends with local acceptance.
 
-Several merged changes can ship in one release. Branches and PRs follow [GitHub Flow](https://docs.github.com/en/get-started/using-github/github-flow).
+Several pushed changes can ship in one release. Versioning follows [trunk based development](https://trunkbaseddevelopment.com/): `main` stays releasable, and a branch with a PR is used only when a change needs review.
 
 ## Repository layout
 
@@ -94,7 +94,7 @@ Startup rejects PostgreSQL cluster and WAL locations on 9p and SMB. The status p
 
 PRs targeting `main` select checks by change. A new revision cancels superseded CI runs for that PR. A push to `main` with an untagged version, or a manual CI run, requests full verification. The full Chromium suite runs in three parallel groups with independent databases.
 
-1. Prepare a release PR. Update the version in the root and all three workspace `package.json` files and in `package-lock.json`. Add a `## X.Y.Z` entry at the top of the [changelog](CHANGELOG.md) with user-facing notes in both languages and any upgrade instructions. Run full verification locally, open the PR, merge it and wait for full CI on the resulting `main` commit.
+1. Prepare a release commit. Update the version in the root and all three workspace `package.json` files and in `package-lock.json`. Add a `## X.Y.Z` entry at the top of the [changelog](CHANGELOG.md) with user-facing notes in both languages and any upgrade instructions. Run full verification locally, push to `main` and wait for full CI on that commit.
 2. Open [Actions → Publish release](https://github.com/biuzhaoge/st-vault/actions/workflows/dockerhub.yml) on GitHub. Click **Run workflow** and select `main`. Publishing checks the root version and requires a successful `Full verification` job from the same CI attempt on this repository's exact `main` commit before building images.
 3. Before publishing, each native runner fetches the signed `*-security/main` binary package index for the runtime's Debian suite and compares it with the installed packages in that image. An unavailable index or an installed version behind the security archive stops the release. This covers packages currently listed in the security archive. Historical updates folded into the base distribution and the separately copied Node.js, PostgreSQL and custom-built FFmpeg components require separate review.
 4. After both native runners pass the startup, shutdown and database recovery tests, the workflow publishes the `vX.Y.Z` source tag, the `X.Y.Z` multi-platform Docker Hub tag and the GitHub Release with notes. A release of current `main` also updates Docker Hub's `latest` tag and Overview. If `main` advances during the build, users can still pull the versioned tag.

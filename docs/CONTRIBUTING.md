@@ -8,11 +8,11 @@
 
 ## 日常维护
 
-1. 确定本次改动要解决的问题和可验证的结果。需要跨次跟踪时开 Issue，小修可直接在 PR 里说明。
-2. 从最新 `main` 建一个短分支，一次处理一个独立变更。工作树有其他任务的修改时，保留原处，用单独的 Git worktree 开工。修复缺陷先用失败用例复现，改完跑受影响的用例并更新相关说明。
-3. 推送前按下表在本地验证。PR 面向 `main`，写清行为变化、实际验证结果和风险。检查最终 diff 和最新提交的 CI，处理反馈后合并，随后清理已合并的短分支。仅要求本地体验的任务在本地验收结束。
+1. 确定本次改动要解决的问题和可验证的结果。需要跨次跟踪时开 Issue，小修直接写进提交信息。
+2. 改动直接落在 `main` 上，一次提交处理一个独立变更。工作树有其他任务的修改时，保留原处，用单独的 Git worktree 开工。修复缺陷先用失败用例复现，改完跑受影响的用例并更新相关说明。
+3. 推送前按下表在本地验证。提交信息写清行为变化、实际验证结果和风险，推送后检查最新提交的 CI。需要他人评审或跨任务讨论的改动再开短分支与 PR，处理反馈后合并并清理分支。仅要求本地体验的任务在本地验收结束。
 
-多个已合并的改动可以集中发版。分支与 PR 采用 [GitHub Flow](https://docs.github.com/en/get-started/using-github/github-flow)。
+多个已推送的改动可以集中发版。版本推进采用[主干开发](https://trunkbaseddevelopment.com/)：`main` 始终保持可发布，需要评审的改动再走分支与 PR。
 
 ## 仓库结构
 
@@ -92,7 +92,7 @@ docker compose -f compose.yaml -f deploy/compose.build.yml up -d --build
 
 面向 `main` 的 PR 按变更范围运行检查，同一 PR 新提交会取消过时的 CI。`main` 上尚未打标签的版本自动运行完整验证，手动运行 CI 也会触发完整验证。完整模式将 Chromium 用例分成三组，各用独立数据库并行运行。
 
-1. 准备一个发版 PR。同步更新根目录与三个工作区 `package.json` 及 `package-lock.json` 的版本，在[更新日志](CHANGELOG.md)顶部添加对应的 `## X.Y.Z`，写明中英文用户可见变更和必要的升级说明。本地完整验证通过后提交 PR，合并后等待该 `main` 提交的完整 CI 通过。
+1. 准备一次发版提交。同步更新根目录与三个工作区 `package.json` 及 `package-lock.json` 的版本，在[更新日志](CHANGELOG.md)顶部添加对应的 `## X.Y.Z`，写明中英文用户可见变更和必要的升级说明。本地完整验证通过后推送到 `main`，等待该提交的完整 CI 通过。
 2. 在 GitHub 打开 [Actions → Publish release](https://github.com/biuzhaoge/st-vault/actions/workflows/dockerhub.yml)，点击 **Run workflow**，选择 `main`。发布读取根目录的版本，只接受本仓库同一 `main` 提交、同一次 CI 尝试的 `Full verification` 成功记录，然后构建镜像。
 3. 发布前，两个原生架构分别从 Debian 获取当前发行版签名的 `*-security/main` 软件包索引，并对比成品中的已安装二进制包。索引不可用或镜像包版本低于安全仓库时，发布会停止。该检查覆盖安全仓库当前列出的包。已并入基础发行库的历史修订需另查，独立复制的 Node.js、PostgreSQL 和自编 FFmpeg 也需分别核验。
 4. 两个原生架构分别完成启动、关闭及数据库恢复测试后，工作流创建 `vX.Y.Z` 源码标签、`X.Y.Z` 双架构镜像和带更新日志的 GitHub Release。当前 `main` 的发布会更新 Docker Hub 的 `latest` 及 Overview。若 `main` 在构建期间前进，仍可通过固定版本取得结果。
