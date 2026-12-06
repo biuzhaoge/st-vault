@@ -9,6 +9,7 @@ dist/
 # Runtime state, credentials, private archives and QA
 .local/
 .workbuddy/
+.agents/
 data/
 media/
 config/
