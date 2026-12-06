@@ -1,5 +1,6 @@
 import { CalendarRead } from './calendar-read.js';
 import { EmptyDaySweep } from './empty-day-sweep.js';
+import { SharedReads } from './shared-reads.js';
 import { deploymentTimeZone } from '../runtime/time-zone.js';
 import type { MediaPressure } from '../runtime/media-pressure.js';
 import type { UnitSeenEvidence } from '@st-vault/api-schema';
@@ -231,12 +232,20 @@ interface DeferredRemovalResult extends RemovalResult {
   directorySyncMs: number;
 }
 
+/** Only reads projecting the same columns can share a result. */
+function readShape(options?: { activity?: false; includeCleanup?: true }): string {
+  return (
+    (options?.activity === false ? 'quiet' : 'activity') +
+    (options?.includeCleanup ? '-cleanup' : '')
+  );
+}
+
 class Archive implements ArchiveHandle {
   withBackgroundReads<T>(action: () => Promise<T>): Promise<T> {
     return this.db.withBackgroundReads(action);
   }
   private favoriteWork: Promise<void> | undefined;
-  private directoryRead: Promise<Subject[]> | undefined;
+  private readonly subjectReads = new SharedReads();
   private deletionRead: Promise<MediaDeletionQueue> | undefined;
   private favoriteError: Error | undefined;
   private deletionWork: Promise<void> | undefined;
@@ -651,7 +660,7 @@ class Archive implements ArchiveHandle {
         indexedIds,
       });
       // A refresh prompted by this commit must see the new membership.
-      if (added) this.directoryRead = undefined;
+      if (added) this.subjectReads.invalidate();
       return added;
     });
   }
@@ -687,16 +696,11 @@ class Archive implements ArchiveHandle {
     return this.run(() => this.db.call('discardAccountPreparation', { generation }));
   }
   listSubjects(options?: { activity?: false; includeCleanup?: true }): Promise<Subject[]> {
-    return this.run(async () => {
-      if (options?.activity === false || options?.includeCleanup)
-        return this.db.call<Subject[]>('list', options);
-      if (this.directoryRead) return this.directoryRead;
-      const pending = this.db.call<Subject[]>('list').finally(() => {
-        if (this.directoryRead === pending) this.directoryRead = undefined;
-      });
-      this.directoryRead = pending;
-      return pending;
-    });
+    return this.run(async () =>
+      this.subjectReads.run('list:' + readShape(options), () =>
+        this.db.call<Subject[]>('list', options),
+      ),
+    );
   }
   setGlobalRecording(enabled: boolean): Promise<string[]> {
     if (typeof enabled !== 'boolean') failure('INVALID_POLICY');
@@ -704,7 +708,11 @@ class Archive implements ArchiveHandle {
   }
   getSubject(id: string, options?: { activity?: false }): Promise<Subject | null> {
     subjectId(id);
-    return this.run(() => this.db.call('findSubject', { id, ...options }));
+    return this.run(async () =>
+      this.subjectReads.run(`subject:${id}:${readShape(options)}`, () =>
+        this.db.call<Subject | null>('findSubject', { id, ...options }),
+      ),
+    );
   }
   recordVerifiedUnfollowed(id: string, generation: string): Promise<UnfollowedSubjectResult> {
     subjectId(id);
