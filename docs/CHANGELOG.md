@@ -1,5 +1,15 @@
 # 更新日志 · Changelog
 
+## 0.3.9
+
+### 中文
+
+- 取关后的本地清理改为在固定时间预算内大批量删除。拥挤的清理队列从数小时缩短到数十分钟，升级后自动按新节奏排空，期间与前台读取的争用时间同步缩短。
+
+### English
+
+- Local cleanup after an unfollow deletes in large batches under a fixed time budget. A crowded cleanup queue now drains in minutes instead of hours, the existing backlog resumes at the new pace after upgrading, and foreground reads are contended for less time.
+
 ## 0.3.8
 
 ### 中文
