@@ -13,15 +13,15 @@
 
 ## 结构性成因与优化建议
 
-| 优先级 | 成因 | 预期收益 | 风险 | 改动成本 | 验证方式 | 状态 |
-| --- | --- | --- | --- | --- | --- | --- |
-| P0 | UI 依赖按包边界声明为 `dependencies`，但已由 Vite 编入静态产物，运行时不需要 react/hls.js/i18next/@date-fns/tz 等 | 约 20 MB | 低：构建阶段仍安装 devDependencies | 低：四个 package.json 字段归类 + 锁文件更新 | `check:full` 的类型/测试/构建；生产镜像接口冒烟 | 已执行 |
-| P0 | scoped `npm ci --omit=dev` 仍把 TypeScript（23 MB）留在生产 node_modules；编译产物只用 JS | 约 23 MB | 低：dev 工具不参与运行时 | 低：改为根工作区单次安装 | 同上；确认 `/app/node_modules` 无 typescript | 已执行 |
-| P0 | zod 在 server 与 api-schema 各落地一份（8.2 MB × 2），Dockerfile 再分三次 COPY node_modules | 约 8 MB + 层开销 | 低：锁文件去重不改变版本 | 中：`npm dedupe` 与 Dockerfile 收敛 | 锁文件逐版本比对；镜像层体积对比 | 已执行 |
-| P0 | Node 官方二进制 126.9 MB 含调试/本地符号；FFmpeg 构建脚本已 strip，Node 缺少统一裁剪阶段 | 18.2 MB | 中：本地符号不再可用于原生崩溃分析；需确认无原生插件依赖 | 低：复用 `media-build-tools` 已有 binutils | `node --version`、完整测试、服务启动、浏览器场景 | 已执行 |
-| P1 | FFmpeg 随包源码 `source.tar.gz`（14 MB）与 `config.log`（424 KB） | 约 14 MB | 高：这是 LGPL 源码交付与安全回补审计证据，删除会影响合规与既有审计结论 | 低 | 法律/合规确认 + `docs/audit/dependencies.md` 全量复审 | 保留，不执行 |
-| P2 | PostgreSQL 动态库链（libldap/krb5/pam/icu/systemd 等，apt 层 53.3 MB） | 需实测，可能 20 MB+ | 高：`postgres` 直接链接这些库，删包需重编译 PG 并重验认证路径 | 高 | 跨架构构建 + 数据库全量用例 | 不建议在当前范围执行 |
-| P2 | 编译产物里包含契约包的测试 JS、FFmpeg 文档示例等长尾文件 | < 2 MB | 低 | 中：需改 tsconfig 与构建脚本并重验 | `check:full` | 收益不足，未执行 |
+| 优先级 | 成因                                                                                                              | 预期收益            | 风险                                                                   | 改动成本                                    | 验证方式                                              | 状态                 |
+| ------ | ----------------------------------------------------------------------------------------------------------------- | ------------------- | ---------------------------------------------------------------------- | ------------------------------------------- | ----------------------------------------------------- | -------------------- |
+| P0     | UI 依赖按包边界声明为 `dependencies`，但已由 Vite 编入静态产物，运行时不需要 react/hls.js/i18next/@date-fns/tz 等 | 约 20 MB            | 低：构建阶段仍安装 devDependencies                                     | 低：四个 package.json 字段归类 + 锁文件更新 | `check:full` 的类型/测试/构建；生产镜像接口冒烟       | 已执行               |
+| P0     | scoped `npm ci --omit=dev` 仍把 TypeScript（23 MB）留在生产 node_modules；编译产物只用 JS                         | 约 23 MB            | 低：dev 工具不参与运行时                                               | 低：改为根工作区单次安装                    | 同上；确认 `/app/node_modules` 无 typescript          | 已执行               |
+| P0     | zod 在 server 与 api-schema 各落地一份（8.2 MB × 2），Dockerfile 再分三次 COPY node_modules                       | 约 8 MB + 层开销    | 低：锁文件去重不改变版本                                               | 中：`npm dedupe` 与 Dockerfile 收敛         | 锁文件逐版本比对；镜像层体积对比                      | 已执行               |
+| P0     | Node 官方二进制 126.9 MB 含调试/本地符号；FFmpeg 构建脚本已 strip，Node 缺少统一裁剪阶段                          | 18.2 MB             | 中：本地符号不再可用于原生崩溃分析；需确认无原生插件依赖               | 低：复用 `media-build-tools` 已有 binutils  | `node --version`、完整测试、服务启动、浏览器场景      | 已执行               |
+| P1     | FFmpeg 随包源码 `source.tar.gz`（14 MB）与 `config.log`（424 KB）                                                 | 约 14 MB            | 高：这是 LGPL 源码交付与安全回补审计证据，删除会影响合规与既有审计结论 | 低                                          | 法律/合规确认 + `docs/audit/dependencies.md` 全量复审 | 保留，不执行         |
+| P2     | PostgreSQL 动态库链（libldap/krb5/pam/icu/systemd 等，apt 层 53.3 MB）                                            | 需实测，可能 20 MB+ | 高：`postgres` 直接链接这些库，删包需重编译 PG 并重验认证路径          | 高                                          | 跨架构构建 + 数据库全量用例                           | 不建议在当前范围执行 |
+| P2     | 编译产物里包含契约包的测试 JS、FFmpeg 文档示例等长尾文件                                                          | < 2 MB              | 低                                                                     | 中：需改 tsconfig 与构建脚本并重验          | `check:full`                                          | 收益不足，未执行     |
 
 统一设计思路：**按构建时/运行时职责归类依赖，而不是按 workspace 边界；只保留一个生产 node_modules；基础二进制统一由构建阶段裁剪后 COPY，运行时不继承工具链；锁文件是依赖落地的单一事实来源。**
 
