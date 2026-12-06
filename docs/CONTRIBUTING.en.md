@@ -28,7 +28,7 @@ Several pushed changes can ship in one release. Versioning follows [trunk based 
 | `.github`                 | Issue and PR templates, CI and image publishing workflows                                                                       |
 | `data`, `media`, `.local` | Git-ignored production state, media and local validation output, separate from source                                           |
 
-Keep npm/workspace lockfiles, TypeScript/ESLint/Prettier configuration and Git/Docker/editor rules at the root rather than inventing custom tool paths merely to hide files. Install dependencies only in containers. Do not commit `build/` or `apps/ui/dist/`.
+Keep npm/workspace lockfiles, TypeScript/ESLint/Prettier configuration and Git/Docker/editor rules at the root rather than inventing custom tool paths merely to hide files. Install project dependencies into the project-local `node_modules` (`npm ci`), also inside containers. Do not commit `build/` or `apps/ui/dist/`.
 
 ## Build and check
 
@@ -38,13 +38,30 @@ Keep npm/workspace lockfiles, TypeScript/ESLint/Prettier configuration and Git/D
 | Routine code, dependencies or CI                                      | `check:pr` checks formatting, lint, links, dependency boundaries, types, tests and the build, then runs five core browser flows. Add scenarios affected by the change. |
 | Release candidate, storage migration or high-risk cross-module change | `check:full` runs the same base checks and every browser scenario. Also test upgrades and recovery on isolated data when storage or runtime images change.             |
 
-Run from the repository root. For documentation changes, the lightweight Docker target checks the current working tree.
+Run from the repository root after installing project dependencies once:
+
+```sh
+npm ci
+```
+
+Environment split:
+
+- Run directly on the host with Node ≥24.22.3 (winget Node LTS) and the project-local `node_modules`: `format:check`, `lint`, `check:repository`, `typecheck`, `check:docs`, UI cases (`npm test --workspace @st-vault/ui`), tool-script tests and `build`.
+- Server cases need the Unix socket of Linux PostgreSQL 18, and browser scenarios need Chromium plus synthetic media; run them in the QA image. On a Linux host, point `STV_POSTGRES_BIN` at a local PostgreSQL 18 to run them natively. Always align release candidates with the image by running them in QA.
+
+Documentation-only changes (host):
+
+```sh
+npm run check:docs
+```
+
+Without a host Node install, the lightweight Docker target checks the current working tree:
 
 ```sh
 docker build --target docs-check --output=type=cacheonly -f deploy/Dockerfile .
 ```
 
-For code changes, validate Compose and build QA from the current sources. Use the commands below for an ordinary PR. Substitute `check:full` for `check:pr` when full verification is needed. The last command needs network access to audit production dependencies.
+For code changes, validate Compose and build QA from the current sources. Use the commands below for an ordinary commit. Substitute `check:full` for `check:pr` when full verification is needed. The last command needs network access to audit production dependencies.
 
 ```sh
 docker compose config --quiet
@@ -56,7 +73,7 @@ docker run --rm --entrypoint npm st-vault:qa audit --omit=dev --audit-level=high
 QA uses a temporary PostgreSQL cluster and synthetic media. The build context excludes production `data` and `media`. During development, the following commands run individual cases.
 
 ```sh
-docker run --rm st-vault:qa npm test --workspace @st-vault/ui -- src/features/timeline/track-loader.test.ts
+npm test --workspace @st-vault/ui -- src/features/timeline/track-loader.test.ts
 docker run --rm st-vault:qa npm test --workspace @st-vault/server -- src/database/postgres.test.ts
 docker run --rm --network none --shm-size=1g st-vault:qa npm run test:browser -- sync-request-budget display-clock deletion-intent
 ```

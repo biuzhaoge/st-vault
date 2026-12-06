@@ -28,7 +28,7 @@
 | `.github`                 | Issue 与 PR 模板、持续集成和镜像发布工作流                                               |
 | `data`、`media`、`.local` | 忽略提交的正式状态、媒体和本机验证产物；不混入源码                                       |
 
-根目录保留 npm/workspace 锁文件、TypeScript/ESLint/Prettier 配置、Git/Docker/editor 约束，避免为表面整洁增加自定义路径和工具参数。依赖只装在容器；构建输出 `build/`、`apps/ui/dist/` 不提交。
+根目录保留 npm/workspace 锁文件、TypeScript/ESLint/Prettier 配置、Git/Docker/editor 约束，避免为表面整洁增加自定义路径和工具参数。依赖用项目内 `node_modules`（`npm ci`，容器内同样安装）；构建输出 `build/`、`apps/ui/dist/` 不提交。
 
 ## 构建与检查
 
@@ -38,13 +38,30 @@
 | 普通代码、依赖或 CI                  | `check:pr` 运行格式、lint、链接与依赖边界、类型、测试、构建，再走五条核心浏览器路径。按改动补跑涉及的场景。 |
 | 发布候选、存储迁移或跨模块高风险改动 | `check:full` 运行相同基础检查和全部浏览器场景。存储或镜像变更再用隔离数据验证升级与回退。                   |
 
-从仓库根目录执行。纯文档改动可以用轻量 Docker 目标直接检查当前工作树。
+均从仓库根目录执行，首次检查前安装项目内依赖：
+
+```sh
+npm ci
+```
+
+按运行环境分工：
+
+- 本机直接运行需要 Node ≥24.22.3（winget Node LTS）与项目内 `node_modules`：`format:check`、`lint`、`check:repository`、`typecheck`、`check:docs`、前端用例（`npm test --workspace @st-vault/ui`）、工具脚本用例和 `build`。
+- 服务端用例依赖 Linux PostgreSQL 18 的 Unix socket，浏览器场景还需要 Chromium 与合成媒体，统一在 QA 镜像中运行；Linux 主机可设 `STV_POSTGRES_BIN` 指向本机 PostgreSQL 18 后原生执行。发布候选一律在 QA 镜像中与镜像环境对齐。
+
+纯文档改动（本机）：
+
+```sh
+npm run check:docs
+```
+
+没有本机 Node 时，也可用轻量 Docker 目标检查当前工作树：
 
 ```sh
 docker build --target docs-check --output=type=cacheonly -f deploy/Dockerfile .
 ```
 
-代码改动先校验 Compose，并从当前源码构建 QA 镜像。普通 PR 使用以下命令，完整验证时将 `check:pr` 换成 `check:full`。最后一条命令单独联网审计生产依赖。
+代码改动先校验 Compose，并从当前源码构建 QA 镜像。普通提交使用以下命令，完整验证时将 `check:pr` 换成 `check:full`。最后一条命令单独联网审计生产依赖。
 
 ```sh
 docker compose config --quiet
@@ -56,7 +73,7 @@ docker run --rm --entrypoint npm st-vault:qa audit --omit=dev --audit-level=high
 QA 镜像使用临时 PostgreSQL 和合成媒体，构建上下文排除正式 `data` 和 `media`。开发中可以用下列命令单独运行受影响的用例。
 
 ```sh
-docker run --rm st-vault:qa npm test --workspace @st-vault/ui -- src/features/timeline/track-loader.test.ts
+npm test --workspace @st-vault/ui -- src/features/timeline/track-loader.test.ts
 docker run --rm st-vault:qa npm test --workspace @st-vault/server -- src/database/postgres.test.ts
 docker run --rm --network none --shm-size=1g st-vault:qa npm run test:browser -- sync-request-budget display-clock deletion-intent
 ```
