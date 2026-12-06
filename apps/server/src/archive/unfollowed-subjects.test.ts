@@ -5,8 +5,9 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { SubjectInput } from '../ports.js';
 import * as libraryImages from '../library/images.js';
-import { subjectImagePath } from '../library/paths.js';
+import { libraryIndexPath, subjectImagePath } from '../library/paths.js';
 import { openArchive, type ArchiveHandle } from './index.js';
+import { openTestDatabase } from './postgres.test-support.js';
 
 const subject = (providerId: number) => ({
   id: `stripchat:${providerId}`,
@@ -229,14 +230,7 @@ it('resumes only fresh unfollows after image failure and revokes receipts on pos
     });
     expect(await archive.resumeAcceptedSubjectCleanup(direct.id, generation)).toBe('stale');
     await unlink(subjectDirectory);
-    expect(await archive.resumeAcceptedSubjectCleanup(direct.id, refreshed)).toBe('retained');
-    expect(await archive.acceptedSubjectCleanupIds(0, 10)).toEqual([
-      { id: direct.id, providerId: direct.providerId },
-    ]);
-    let result = await archive.resumeAcceptedSubjectCleanup(direct.id, refreshed);
-    for (let step = 0; step < 4 && result === 'retained'; step++)
-      result = await archive.resumeAcceptedSubjectCleanup(direct.id, refreshed);
-    expect(result).toBe('purged');
+    expect(await archive.resumeAcceptedSubjectCleanup(direct.id, refreshed)).toBe('purged');
     expect(await archive.acceptedSubjectCleanupIds(0, 10)).toEqual([]);
     expect(await lstat(outsideFile)).toMatchObject({ size: 1 });
   } finally {
@@ -647,6 +641,33 @@ it('waits for pending reclamation and keeps the old deletion command idempotent 
     expect(await archive.hasMedia([next.mediaObjectId])).toBe(true);
   } finally {
     release();
+    await archive.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15000);
+
+it('finishes a subject backlog far larger than one batch in a single cleanup pass', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stv-purge-batch-'));
+  const archive = await openArchive({ root });
+  const entry = subject(42);
+  try {
+    await activate(archive, [entry]);
+    const db = await openTestDatabase(libraryIndexPath(root));
+    try {
+      await db
+        .prepare(
+          `INSERT INTO status_intervals
+           SELECT ?,n*60000,n*60000+30000,'PUBLIC' FROM generate_series(0,4999)n`,
+        )
+        .run(entry.id);
+    } finally {
+      await db.close();
+    }
+    const generation = await activate(archive, []);
+    expect(await archive.recordVerifiedUnfollowed(entry.id, generation)).toBe('purged');
+    expect(await archive.getSubject(entry.id)).toBeNull();
+    expect(await archive.acceptedSubjectCleanupIds(0, 8)).toEqual([]);
+  } finally {
     await archive.close();
     await rm(root, { recursive: true, force: true });
   }

@@ -9,7 +9,12 @@ export const archiveRestrictionPrefix = 'archive.restriction.';
 export const blockedUnfollowPrefix = 'archive.blocked-unfollow.';
 export const verifiedUnfollowPrefix = 'archive.verified-unfollow.';
 
-const batchSize = 256;
+// Deleted rows are never re-read, so one subject may drain several batches per
+// tick. Large statements amortize the scan restart and index maintenance that
+// dominated the old 256-row pace; the budget bounds foreground interference.
+const batchSize = 2048;
+const childBatchSize = 4096;
+const purgeBudgetMs = 1000;
 // Scalar probes keep PostgreSQL on the individual subject, including for an empty archive.
 const liveSegment = '(SELECT 1 FROM segments WHERE subject=s.id AND deleted=0 LIMIT 1)';
 export const hasSubjectFootage = `(${liveSegment} IS NOT NULL
@@ -208,13 +213,18 @@ export class UnfollowedSubjects {
   private async purge(id: string, providerId: number): Promise<UnfollowedSubjectResult> {
     // Preserve terminal command receipts before discarding job details.
     if (await this.deletions.cleanup(id)) return 'retained';
+    const deadline = Date.now() + purgeBudgetMs;
     for (const [table, scope] of tables) {
-      const result = await this.db
-        .prepare(
-          `DELETE FROM ${table} WHERE ctid IN(SELECT ctid FROM ${table} WHERE ${scope} LIMIT ?)`,
-        )
-        .run(id, batchSize);
-      if (Number(result.changes) === batchSize) return 'retained';
+      const limit =
+        table === 'unit_segments' || table === 'unit_favorites' ? childBatchSize : batchSize;
+      const remove = this.db.prepare(
+        `DELETE FROM ${table} WHERE ctid IN(SELECT ctid FROM ${table} WHERE ${scope} LIMIT ?)`,
+      );
+      for (;;) {
+        const result = await remove.run(id, limit);
+        if (Number(result.changes) < limit) break;
+        if (Date.now() >= deadline) return 'retained';
+      }
     }
     if (await this.events.pruneSubject(id, batchSize)) return 'retained';
 
