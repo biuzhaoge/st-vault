@@ -2,7 +2,7 @@
 
 [简体中文](architecture.md) · **English**
 
-ST-Vault supports one administrator and one active workbench tab at a time. A React/Vite workbench connects to Fastify through REST and SSE; one container runs Node, PostgreSQL 18 and FFmpeg for screenshots. The runtime has no browser, GPU decoding components or automatic key extractor. Dependency versions are defined by [package-lock.json](../package-lock.json) and the [Dockerfile](../deploy/Dockerfile).
+ST-Vault supports one administrator and one active workbench tab at a time. A React/Vite workbench connects to Fastify through REST and SSE; one container runs Node, PostgreSQL 18 and FFmpeg for screenshots. The runtime has no browser, GPU decoding components or automatic key extractor. Dependency versions are defined by [package-lock.json](../package-lock.json) and the [Dockerfile](../deploy/Dockerfile). UI libraries are consumed by Vite at build time; the runtime image installs only the server and contract runtime dependencies, once from the workspace root.
 
 ## Data flow and module boundaries
 

@@ -38,6 +38,12 @@ ADD --checksum=sha256:392306d6fc45dab0e9e0ea55381e071842e83a2fb31d320aeda40477a7
 FROM ${NODE_IMAGE} AS media-build-tools
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential nasm pkg-config libdav1d-dev gpgv xz-utils
 
+# Node ships debug and local symbols that the runtime never uses. Reuse the
+# media builder's binutils so only the executable enters the final image.
+FROM media-build-tools AS node-strip
+COPY --from=node-runtime /usr/local/bin/node /node
+RUN strip --strip-all /node
+
 FROM media-build-tools AS media-build
 COPY deploy/ffmpeg-release-key.gpg deploy/ffmpeg-5.1.10.tar.xz.asc /
 RUN --network=none --mount=from=ffmpeg-source,source=/ffmpeg.tar.xz,target=/tmp/ffmpeg.tar.xz \
@@ -56,7 +62,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && test -n "$wrapper" && ln -s "$wrapper" /usr/local/lib/libnss_wrapper.so \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=postgres-assets /out/ /
-COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-strip /node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/LICENSE /usr/local/share/doc/node/LICENSE
 ENV STV_POSTGRES_BIN=/usr/lib/postgresql/18/bin PATH=/usr/lib/postgresql/18/bin:$PATH
 
@@ -74,14 +80,13 @@ COPY docs/third-party.en.md ./THIRD_PARTY.md
 COPY licenses/ ./licenses/
 COPY apps/server/package.json apps/server/
 COPY packages/api-schema/package.json packages/api-schema/
-# npm is a build tool, not a runtime dependency.
+# UI sources are bundled by Vite, so their libraries belong to build time only.
+# One root-wide install keeps each runtime version in a single location.
 FROM build AS production-deps
-RUN npm ci --omit=dev --ignore-scripts --workspace @st-vault/server --workspace @st-vault/api-schema --no-audit --no-fund
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM runtime-base AS runtime
 COPY --from=production-deps /work/node_modules/ ./node_modules/
-COPY --from=production-deps /work/apps/server/node_modules/ ./apps/server/node_modules/
-COPY --from=production-deps /work/packages/api-schema/node_modules/ ./packages/api-schema/node_modules/
 COPY --from=media-build /out/ /usr/local/
 COPY --from=build /work/build/ ./
 EXPOSE 10002

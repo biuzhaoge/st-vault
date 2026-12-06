@@ -62,6 +62,8 @@ sha256sum /usr/local/share/doc/ffmpeg/*.patch
 
 ## 直接生产依赖的维护状态
 
+> 2026-12-05 的镜像瘦身变更：UI 依赖已归入 `devDependencies`（Vite 构建时消费，不进入运行时），服务端与契约包共用的 `zod` 在锁文件中去重，生产安装统一在根工作区执行一次。下表记录的是当时版本审计快照；当前运行时依赖以 `package-lock.json` 与 `deploy/Dockerfile` 为准。
+
 核对根和三个 npm 工作区的 dependencies，并按 lockfile 的实际安装位置读取版本。根没有直接生产依赖。共 10 个不同的直接生产包名，其中 9 个为外部 npm 包，1 个为本仓私有包。表内日期为 UTC。registry 观测时点为 2026-11-24 15:59:52 UTC，仓库状态在其后三分钟内核实。
 
 | 包              | 使用方         | 锁定版本及发布日      | npm latest 及正式发布日 | 官方来源                                                                                                        |
